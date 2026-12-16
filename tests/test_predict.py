@@ -285,14 +285,14 @@ def test_cli_defaults_from_env_vars(tmp_path: Path) -> None:
 
 
 def test_hybrid_mode_is_implemented_and_is_the_default(tmp_path: Path) -> None:
-    """P5: hybrid (IR + knowledge graph) runs; an unknown mode is still rejected loudly."""
+    """P5: hybrid (IR + knowledge graph) runs; an unknown mode is rejected loudly."""
     inp = _make_input(tmp_path, [_q("a", "Рамстор")])
     assert predict.main(["--input", str(inp), "--output", str(tmp_path / "o"), "--mode", "hybrid"]) == 0
     assert (
         json.loads((tmp_path / "o" / "predictions.jsonl").read_text(encoding="utf-8"))["osm_id"] == "node/3"
     )
     assert predict.DEFAULT_MODE == "hybrid"
-    with pytest.raises(NotImplementedError, match="not implemented yet"):
+    with pytest.raises(ValueError, match="unknown mode"):
         predict.run(inp, tmp_path / "o2", "bogus")
 
 

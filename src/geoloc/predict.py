@@ -49,11 +49,8 @@ from geoloc.retrieval.pure import BATCH_SIZE, LADDER, Candidate, PureRetriever
 log = logging.getLogger("geoloc.predict")
 
 MODES = ("baseline", "pure", "hybrid")
-IMPLEMENTED_MODES = ("baseline", "pure", "hybrid")
 DEFAULT_MODE = "hybrid"
-DEFAULT_VARIANT = (
-    "D"  # step of the ablation ladder (geoloc.retrieval.pure.LADDER); D is the production setting
-)
+DEFAULT_VARIANT = "D"  # step of the ablation ladder (geoloc.retrieval.pure.LADDER); D is production
 DEFAULT_INPUT = "/input"
 DEFAULT_OUTPUT = "/output"
 QUERIES_NAME = "queries.jsonl"
@@ -125,7 +122,7 @@ def gazetteer_candidates(input_dir: Path) -> list[Path]:
     return out
 
 
-def load_gazetteer_with_backup(input_dir: Path, report: dict[str, int] | None = None) -> list[dict[str, Any]]:
+def load_gazetteer_with_backup(input_dir: Path) -> list[dict[str, Any]]:
     """The organisers' gazetteer, or our baked backup when theirs has fewer than ``MIN_USABLE_RECORDS``.
 
     The first candidate (see :func:`gazetteer_candidates`) with enough usable records wins. If none has, the
@@ -135,20 +132,14 @@ def load_gazetteer_with_backup(input_dir: Path, report: dict[str, int] | None = 
     """
     best: list[dict[str, Any]] = []
     for path in gazetteer_candidates(input_dir) or [input_dir / GAZETTEER_REL]:
-        counters: dict[str, int] = {}
-        records = load_gazetteer(path, counters)
+        records = load_gazetteer(path)
         if len(records) >= MIN_USABLE_RECORDS:
-            if report is not None:
-                report.update(counters)
             return records
         if len(records) > len(best):
             best = records
-            if report is not None:
-                report.update(counters)
     backup = Path(os.environ.get(BACKUP_ENV, DEFAULT_BACKUP))
     if backup.is_file():
-        counters = {}
-        records = load_gazetteer(backup, counters)
+        records = load_gazetteer(backup)
         if len(records) > len(best):
             log.error(
                 "organiser gazetteer under %s has only %d usable records (< %d): USING THE BACKUP %s "
@@ -159,8 +150,6 @@ def load_gazetteer_with_backup(input_dir: Path, report: dict[str, int] | None = 
                 backup,
                 len(records),
             )
-            if report is not None:
-                report.update(counters)
             return records
     if len(best) < MIN_USABLE_RECORDS:
         log.warning(
@@ -209,22 +198,21 @@ def load_gazetteer(path: Path, report: dict[str, int] | None = None) -> list[dic
             "gazetteer has unknown kind labels (kept as they are; treated as POIs): %s",
             ", ".join(f"{k!r} x{n}" for k, n in sorted(unknown.items())),
         )
-    non_empty = st.get("lines", 0)
-    kept = len(records)
-    counters = {
-        "lines": non_empty,
-        "blank": st.get("blank", 0),
-        "kept": kept,
-        "dropped_invalid_json": st.get("invalid_json", 0),
-        "dropped_non_object": st.get("non_object", 0),
-        "dropped_bad_coord": bad_coord,
-    }
+    non_empty, kept = st.get("lines", 0), len(records)
+    dropped_json, dropped_object = st.get("invalid_json", 0), st.get("non_object", 0)
     if report is not None:
-        report.update(counters)
+        report.update(
+            lines=non_empty,
+            blank=st.get("blank", 0),
+            kept=kept,
+            dropped_invalid_json=dropped_json,
+            dropped_non_object=dropped_object,
+            dropped_bad_coord=bad_coord,
+        )
     summary = (
         f"gazetteer {path}: {non_empty} non-empty lines, {kept} records kept; dropped: "
-        f"{counters['dropped_invalid_json']} invalid JSON, {counters['dropped_non_object']} non-object, "
-        f"{bad_coord} bad lat/lon" + (f"; READ ERROR {read_error}" if read_error else "")
+        f"{dropped_json} invalid JSON, {dropped_object} non-object, {bad_coord} bad lat/lon"
+        + (f"; READ ERROR {read_error}" if read_error else "")
     )
     if non_empty == 0 or kept < USABLE_FRACTION_ERROR * non_empty:
         log.error("%s -- FEWER THAN 50%% OF LINES USABLE, continuing with what loaded", summary)
@@ -323,17 +311,11 @@ def iter_queries(path: Path) -> Iterator[QueryRow]:
             yield row
 
 
-def read_queries(path: Path) -> list[QueryRow]:
-    """All queries of the file as a list. Raises ``OSError`` if the file is unreadable."""
-    return list(iter_queries(path))
-
-
 # ----------------------------------------------------------------------------------------------
 # Prediction
 # ----------------------------------------------------------------------------------------------
 @dataclass
 class RunStats:
-    n_input_lines: int = 0
     n_output: int = 0
     n_duplicates: int = 0
     n_fallback_empty: int = 0
@@ -350,7 +332,6 @@ class RunStats:
     centre: tuple[float, float] = field(default=FALLBACK_CONSTANT)
     fatal_error: str = ""  # non-empty if the last-resort guard fired (output is then all fallback rows)
     queries_error: str = ""  # non-empty if reading the queries failed (output has the ids read before)
-    output_error: str = ""  # non-empty if the final predictions file could not be written
     output_ok: bool = False  # a complete predictions file (final or provisional) exists at the end of the run
 
 
@@ -375,7 +356,6 @@ def dedupe_queries(queries: Iterable[QueryRow], stats: RunStats | None = None) -
     uniq: list[QueryRow] = []
     pos: dict[tuple[str, str], int] = {}
     for q in queries:
-        stats.n_input_lines += 1
         key = _id_key(q.id)
         i = pos.get(key)
         if i is None:
@@ -438,6 +418,7 @@ def check_contract(
     A row with invalid coordinates (or a missing lat/lon) gets ``centre`` (the constant if ``centre`` is
     itself invalid) and loses its ``osm_id``; a later row repeating an id is dropped. Every repair is logged.
     """
+    stats = stats if stats is not None else RunStats()
     if not is_valid_coord(*centre):
         centre = FALLBACK_CONSTANT
     out: list[dict[str, Any]] = []
@@ -446,8 +427,7 @@ def check_contract(
         key = _id_key(r["id"])
         if key in seen:
             log.error("contract: dropping a repeated output row for id %r", r["id"])
-            if stats is not None:
-                stats.n_contract_repairs += 1
+            stats.n_contract_repairs += 1
             continue
         seen.add(key)
         if not is_valid_coord(r.get("lat"), r.get("lon")):
@@ -457,8 +437,7 @@ def check_contract(
                 r.get("lon"),
                 r["id"],
             )
-            if stats is not None:
-                stats.n_contract_repairs += 1
+            stats.n_contract_repairs += 1
             r = _row(r["id"], *centre)
         out.append(r)
     return out
@@ -490,7 +469,7 @@ def _pure_search(
     A batch that raises is redone text by text, so one pathological query only loses itself (its slot
     holds the exception, which :func:`build_predictions` turns into the fallback location).
     """
-    texts = list(dict.fromkeys(q.text for q in queries if q.text is not None and q.text.strip()))
+    texts = _distinct_texts(queries)
     out: dict[str, list[Candidate] | Exception] = {}
     for start in range(0, len(texts), BATCH_SIZE):
         chunk = texts[start : start + BATCH_SIZE]
@@ -518,11 +497,11 @@ def _pure_candidate_rows(
     """Top-50 IR candidates per query; in hybrid mode the resolved point (the prediction) comes first."""
     rows: list[dict[str, Any]] = []
     for q in queries:
-        res = found.get(q.text) if q.text is not None else None
-        cands = []
-        pick = chosen.get(q.text) if chosen is not None and q.text is not None else None
+        cands: list[dict[str, Any]] = []
+        pick = chosen.get(q.text) if chosen is not None else None
         if pick is not None and not isinstance(pick, Exception) and pick.route != "fallback":
             cands.append({"osm_id": pick.osm_id, "lat": pick.lat, "lon": pick.lon, "score": 1.0})
+        res = found.get(q.text)
         if isinstance(res, list):
             for c in res:
                 rec = retriever.records[c.index]
@@ -544,6 +523,11 @@ def _write_candidates(path: Path, rows: list[dict[str, Any]]) -> None:
         log.info("wrote top-%d candidates for %d queries to %s", CANDIDATES_K, n, path)
     except Exception as exc:  # noqa: BLE001 - diagnostics only, never at the cost of predictions
         log.error("could not write candidates to %s: %s", path, exc)
+
+
+def _distinct_texts(queries: list[QueryRow]) -> list[str]:
+    """Every distinct non-blank query text, in input order."""
+    return list(dict.fromkeys(q.text for q in queries if q.text is not None and q.text.strip()))
 
 
 def _build_hybrid(
@@ -568,7 +552,7 @@ def _build_hybrid(
 
 def _hybrid_resolve(resolver: Any, queries: list[QueryRow], stats: RunStats) -> dict[str, Any] | None:
     """Hybrid resolution of every distinct query text; ``None`` if the whole pass failed (pure answers)."""
-    texts = list(dict.fromkeys(q.text for q in queries if q.text is not None and q.text.strip()))
+    texts = _distinct_texts(queries)
     try:
         return dict(zip(texts, resolver.resolve_all(texts), strict=True))
     except Exception as exc:  # noqa: BLE001
@@ -598,6 +582,72 @@ def _write_provisional(
         log.error("could not write the provisional predictions: %s: %s", type(exc).__name__, exc)
 
 
+def _predict_baseline(
+    records: list[dict[str, Any]], queries: list[QueryRow], stats: RunStats, candidates_out: Path | None
+) -> list[dict[str, Any]]:
+    """The frozen BM25 baseline ranker (also the last ranking fallback when the pure index fails)."""
+    t = time.perf_counter()
+    model = Bm25Baseline(records)
+    stats.index_seconds = time.perf_counter() - t
+    log.info("indexed %d records, %d terms in %.2f s", len(records), model.index.n_terms, stats.index_seconds)
+
+    t = time.perf_counter()
+    rows = build_predictions(queries, model.predict, stats.centre, stats)
+    stats.predict_seconds = time.perf_counter() - t
+    if candidates_out is not None:
+        _write_candidates(candidates_out, _candidate_rows(model, dedupe_queries(queries)))
+    return rows
+
+
+def _predict_ir(
+    records: list[dict[str, Any]],
+    retriever: PureRetriever,
+    input_dir: Path,
+    output_dir: Path,
+    queries: list[QueryRow],
+    stats: RunStats,
+    candidates_out: Path | None,
+    hybrid: bool,
+) -> list[dict[str, Any]]:
+    """Pure-IR predictions, or the hybrid ones (IR candidates resolved with the KG) when ``hybrid``."""
+    t = time.perf_counter()
+    uniq = dedupe_queries(queries)
+    found = _pure_search(retriever, uniq)
+
+    def pure_locate(text: str) -> dict[str, Any] | None:
+        res = found[text]
+        if isinstance(res, Exception):
+            raise res
+        return retriever.records[res[0].index] if res else None
+
+    chosen: dict[str, Any] | None = None
+    if hybrid:
+        # the pure ranking is complete: store it as a provisional, contract-valid answer, so that a run
+        # killed during the (slower) hybrid pass still leaves a full predictions file
+        _write_provisional(
+            output_dir,
+            lambda: build_predictions(queries, pure_locate, stats.centre),
+            stats.centre,
+        )
+        resolver = _build_hybrid(records, retriever, input_dir, stats)
+        if resolver is not None:
+            chosen = _hybrid_resolve(resolver, uniq, stats)
+
+    def locate(text: str) -> dict[str, Any] | None:
+        if chosen is not None:
+            hres = chosen.get(text)
+            if hres is not None and not isinstance(hres, Exception):
+                return hres.as_record()
+            stats.n_hybrid_fallback += 1  # a hybrid failure for this query: the pure ranking answers
+        return pure_locate(text)
+
+    rows = build_predictions(queries, locate, stats.centre, stats)
+    stats.predict_seconds = time.perf_counter() - t
+    if candidates_out is not None:
+        _write_candidates(candidates_out, _pure_candidate_rows(retriever, uniq, found, chosen))
+    return rows
+
+
 def _predict_all(
     input_dir: Path,
     output_dir: Path,
@@ -605,7 +655,7 @@ def _predict_all(
     stats: RunStats,
     candidates_out: Path | None,
     mode: str,
-    variant: str = DEFAULT_VARIANT,
+    variant: str,
 ) -> list[dict[str, Any]]:
     """Gazetteer -> index -> predictions. May raise; :func:`run` guards it."""
     records = load_gazetteer_with_backup(input_dir)
@@ -613,72 +663,44 @@ def _predict_all(
     stats.centre = city_centre(records)
     log.info("gazetteer: %d usable records; fallback centre %.6f, %.6f", len(records), *stats.centre)
 
-    t1 = time.perf_counter()
     retriever: PureRetriever | None = None
-    if mode in ("pure", "hybrid"):
+    if mode != "baseline":
+        t = time.perf_counter()
         try:
             retriever = PureRetriever.build(records, variant=variant)
         except Exception:  # noqa: BLE001 - degrade to the BM25 baseline before the all-centre fallback
             log.exception("pure index could not be built; falling back to the BM25 baseline ranker")
-            retriever = None
-    if retriever is not None:
-        stats.index_seconds = time.perf_counter() - t1
-        log.info(
-            "indexed %d records (BM25F %d terms) in %.2f s",
-            len(records),
-            retriever.bm25.n_terms,
-            stats.index_seconds,
-        )
-        t2 = time.perf_counter()
-        uniq = dedupe_queries(queries, RunStats())
-        found = _pure_search(retriever, uniq)
-
-        def pure_locate(text: str) -> dict[str, Any] | None:
-            res = found.get(text)
-            if res is None:  # cannot happen for a text taken from the deduplicated queries
-                res = retriever.search_batch([text], CANDIDATES_K)[0]
-            if isinstance(res, Exception):
-                raise res
-            return retriever.records[res[0].index] if res else None
-
-        resolver = None
-        chosen: dict[str, Any] | None = None
-        if mode == "hybrid":
-            # the pure ranking is complete: store it as a provisional, contract-valid answer, so that a run
-            # killed during the (slower) hybrid pass still leaves a full predictions file
-            _write_provisional(
-                output_dir,
-                lambda: build_predictions(queries, pure_locate, stats.centre, RunStats()),
-                stats.centre,
+        else:
+            stats.index_seconds = time.perf_counter() - t
+            log.info(
+                "indexed %d records (BM25F %d terms) in %.2f s",
+                len(records),
+                retriever.bm25.n_terms,
+                stats.index_seconds,
             )
-            resolver = _build_hybrid(records, retriever, input_dir, stats)
-            if resolver is not None:
-                chosen = _hybrid_resolve(resolver, uniq, stats)
+    if retriever is None:
+        return _predict_baseline(records, queries, stats, candidates_out)
+    return _predict_ir(
+        records, retriever, input_dir, output_dir, queries, stats, candidates_out, mode == "hybrid"
+    )
 
-        def locate(text: str) -> dict[str, Any] | None:
-            if chosen is not None:
-                hres = chosen.get(text)
-                if hres is not None and not isinstance(hres, Exception):
-                    return hres.as_record()
-                stats.n_hybrid_fallback += 1  # a hybrid failure for this query: the pure ranking answers
-            return pure_locate(text)
 
-        rows = build_predictions(queries, locate, stats.centre, stats)
-        stats.predict_seconds = time.perf_counter() - t2
-        if candidates_out is not None:
-            _write_candidates(candidates_out, _pure_candidate_rows(retriever, uniq, found, chosen))
-        return rows
-
-    model = Bm25Baseline(records)
-    stats.index_seconds = time.perf_counter() - t1
-    log.info("indexed %d records, %d terms in %.2f s", len(records), model.index.n_terms, stats.index_seconds)
-
-    t2 = time.perf_counter()
-    rows = build_predictions(queries, model.predict, stats.centre, stats)
-    stats.predict_seconds = time.perf_counter() - t2
-    if candidates_out is not None:
-        _write_candidates(candidates_out, _candidate_rows(model, dedupe_queries(queries, RunStats())))
-    return rows
+def _write_final(rows: list[dict[str, Any]], out_path: Path, stats: RunStats) -> None:
+    """Write the final predictions file; a provisional file written earlier may still count if this fails."""
+    try:
+        write_jsonl(out_path, rows, skip_bad_rows=True)
+        stats.output_ok = True
+    except Exception as exc:  # noqa: BLE001
+        error = f"{type(exc).__name__}: {exc}"
+        stats.output_ok = _complete_file(out_path, len(rows))
+        if stats.output_ok:
+            log.error("could not write the final predictions (%s); the provisional file stays", error)
+        else:
+            log.error(
+                "could not write the final predictions (%s) and NO complete predictions file exists at %s",
+                error,
+                out_path,
+            )
 
 
 def run(
@@ -692,10 +714,10 @@ def run(
 
     Whatever fails (gazetteer, index, prediction; ``Exception`` includes ``MemoryError`` and
     ``RecursionError``), every query id that could be read still gets a fallback row.
-    Raises ``NotImplementedError`` for modes that are not implemented, before touching any file.
+    Raises ``ValueError`` for an unknown mode, before touching any file.
     """
-    if mode not in IMPLEMENTED_MODES:
-        raise NotImplementedError(f"mode {mode!r} is not implemented yet (available: {IMPLEMENTED_MODES})")
+    if mode not in MODES:
+        raise ValueError(f"unknown mode {mode!r} (available: {MODES})")
     t0 = time.perf_counter()
     stats = RunStats()
 
@@ -713,7 +735,7 @@ def run(
     # a complete file of centre rows exists before anything slow starts (a timeout or OOM kill still scores)
     _write_provisional(
         output_dir,
-        lambda: build_predictions(queries, lambda _t: None, FALLBACK_CONSTANT, RunStats()),
+        lambda: build_predictions(queries, lambda _t: None, FALLBACK_CONSTANT),
         FALLBACK_CONSTANT,
     )
     rows: list[dict[str, Any]] | None = None
@@ -726,23 +748,7 @@ def run(
         rows = build_predictions(queries, lambda _t: None, stats.centre, stats)
 
     rows = check_contract(rows, stats.centre, stats)
-    out_path = output_dir / PREDICTIONS_NAME
-    try:
-        write_jsonl(out_path, rows, skip_bad_rows=True)
-        stats.output_ok = True
-    except Exception as exc:  # noqa: BLE001 - a provisional file written earlier may still be in place
-        stats.output_error = f"{type(exc).__name__}: {exc}"
-        stats.output_ok = _complete_file(out_path, len(rows))
-        if stats.output_ok:
-            log.error(
-                "could not write the final predictions (%s); the provisional file stays", stats.output_error
-            )
-        else:
-            log.error(
-                "could not write the final predictions (%s) and NO complete predictions file exists at %s",
-                stats.output_error,
-                out_path,
-            )
+    _write_final(rows, output_dir / PREDICTIONS_NAME, stats)
     stats.n_output = len(rows)
 
     stats.total_seconds = time.perf_counter() - t0
@@ -803,8 +809,6 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if args.mode is None:
         args.mode = env_mode()
-    if args.mode not in IMPLEMENTED_MODES:
-        ap.error(f"mode {args.mode!r} is not implemented yet (available: {', '.join(IMPLEMENTED_MODES)})")
     input_dir, output_dir = Path(args.input), Path(args.output)
     cand = Path(args.candidates_out) if args.candidates_out else None
     stats = run(input_dir, output_dir, args.mode, cand, args.variant)

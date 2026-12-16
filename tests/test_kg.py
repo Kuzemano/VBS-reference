@@ -56,8 +56,6 @@ def test_on_street_links_go_through_normalised_name_settlement_and_gap(kg: Gazet
     # the street way record joins the same entity; Асномска (other municipality) is another one
     assert kg.segment_of[_row(kg, "way/1")] == kg.street_of[a]
     assert kg.street_of[_row(kg, "node/301")] != kg.street_of[a]
-    assert kg.muni_of_row[_row(kg, "node/301")] == "Карпош"
-    assert kg.settle_of_row[_row(kg, "node/601")] == "Драчево"
 
 
 def test_street_aliases_are_searchable_by_name_set(kg: GazetteerKG) -> None:
@@ -210,7 +208,7 @@ def test_street_spanning_two_municipalities_is_one_entity() -> None:
     j = kg.street_of[0]
     lo, hi = kg.neighbour(j, 5, lower=True), kg.neighbour(j, 5, lower=False)
     assert (lo.num, hi.num) == (4, 6)  # no odd number exists: the other parity is used, across the border
-    assert (kg.muni_of_row[lo.row], kg.muni_of_row[hi.row]) == ("Центар", "Карпош")
+    assert (kg.records[lo.row]["municipality"], kg.records[hi.row]["municipality"]) == ("Центар", "Карпош")
 
 
 def test_same_name_stretches_more_than_the_gap_apart_are_two_streets() -> None:

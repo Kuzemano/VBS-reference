@@ -587,21 +587,6 @@ class GazetteerKG:
                 self.streets[j].members.append(i)
         for st in self.streets:
             st.members.sort()
-        # place hierarchy
-        self.muni_of_row = [""] * n
-        self.settle_of_row = [""] * n
-        for u, m in g.query(
-            _PREFIXES + "SELECT ?o ?m WHERE { ?o gz:inMunicipality/rdfs:label ?m . ?o gz:osmId ?id }"
-        ):
-            i = self.uri_to_row.get(u)
-            if i is not None:
-                self.muni_of_row[i] = str(m)
-        for u, m in g.query(
-            _PREFIXES + "SELECT ?o ?m WHERE { ?o gz:inSettlement/rdfs:label ?m . ?o gz:osmId ?id }"
-        ):
-            i = self.uri_to_row.get(u)
-            if i is not None:
-                self.settle_of_row[i] = str(m)
         # streets by normalised name (name or alias) for exact-name matching
         self.streets_by_name: dict[frozenset[str], list[int]] = defaultdict(list)
         for j, st in enumerate(self.streets):

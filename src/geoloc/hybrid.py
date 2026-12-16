@@ -67,6 +67,11 @@ MAX_EXACT_STREETS = 200  # same-named streets (village "Улица 4" exists in 
 _TYPE_WORD = re.compile(r"(?<!\w)(?:ул|улица|ul|ulica|rr|rruga)(?!\w)")
 
 
+def _street_tokens(text: str) -> list[str]:
+    """Analyzer tokens of a street text without the street-type words ("bulevar", "kej", "plostad")."""
+    return [t for t in analyze(text) if t not in TYPE_WORDS]
+
+
 @dataclass(frozen=True)
 class HybridConfig:
     """Tunable constants. Defaults are the values chosen on train (``reports/p5_tuning.md``)."""
@@ -75,20 +80,9 @@ class HybridConfig:
     tie_eps: float = 0.05  # near-tied: fused score >= (1 - eps) * top
     tie_gap: float = 0.02  # ... and the chain of near-tied scores breaks at the first drop larger than this
     place_margin: float = 0.3  # a place record beaten by a non-place candidate within this margin loses
-    place_queries: bool = True  # a query that is only a municipality / settlement name gets its place record
-    place_boost_muni: float = 0.0  # soft boost for the mentioned municipality (KG hierarchy)
-    place_boost_settlement: float = 0.0
-    landmark_radius_m: float = (
-        175.0  # train optimum 150 m (the generator's rule); 175 costs 0.002 and is more robust
-    )
+    landmark_radius_m: float = 175.0  # train optimum 150 m (the generator's rule); 175 is more robust
     landmark_candidates: int = 5
-    landmark_policy: str = "medoid"  # medoid | nearest | landmark
-    street_level: str = "centroid"  # a street without usable number: centroid | none
-    use_address_route: bool = True
-    use_landmark_route: bool = True
-    use_ties: bool = True
     street_margin: float = 0.45  # IR top-1's street may trail the best street-only match by this much
-    exact_name_streets: bool = True  # a street named exactly like the query beats fuzzy matches
 
 
 @dataclass(frozen=True)
@@ -132,8 +126,6 @@ class HybridResolver:
         # the record's own name contains a landmark preposition ("Кај Џино"): the analyzer drops such words
         self.name_has_prep = np.array([self._name_has_prep(r) for r in records], dtype=bool)
         self.has_name = np.array([bool(t) for t in self.pr.documents.fields["name"]], dtype=bool)
-        self.muni_arr = np.array(kg.muni_of_row, dtype=object)
-        self.settle_arr = np.array(kg.settle_of_row, dtype=object)
         self.places = PlaceTable.from_records(records)
         self.centre = centre or (
             float(np.median(self.lat)) if n else 42.0,
@@ -220,48 +212,36 @@ class HybridResolver:
             float(self.lat[i]), float(self.lon[i]), oid if isinstance(oid, str) else None, route, detail
         )
 
+    @staticmethod
+    def _point(lat: float, lon: float, route: str, detail: str) -> Resolution:
+        """A computed point (interpolated or averaged), written with ``COORD_DECIMALS`` decimals."""
+        return Resolution(round(lat, COORD_DECIMALS), round(lon, COORD_DECIMALS), None, route, detail)
+
     def _row_res(self, r: Row, route: str, detail: str) -> Resolution:
         if r.row >= 0:
             return self._res(r.row, route, detail)
-        return Resolution(round(r.lat, COORD_DECIMALS), round(r.lon, COORD_DECIMALS), None, route, detail)
+        return self._point(r.lat, r.lon, route, detail)
 
     def _fallback(self, municipality: str | None) -> Resolution:
         """Municipality centroid (SPARQL AVG), then the city centre."""
         c = self.kg.municipality_centroid(municipality) if municipality else None
         if c is not None:
-            return Resolution(
-                round(c[0], COORD_DECIMALS),
-                round(c[1], COORD_DECIMALS),
-                None,
-                "fallback",
-                "municipality-centroid",
-            )
+            return self._point(*c, "fallback", "municipality-centroid")
         c = self.kg.municipality_centroid(None) or self.centre
-        return Resolution(
-            round(c[0], COORD_DECIMALS), round(c[1], COORD_DECIMALS), None, "fallback", "city-centre"
-        )
+        return self._point(*c, "fallback", "city-centre")
 
     def _street_level(self, street: int, route: str) -> Resolution | None:
         """A street without a usable number: its point nearest to the centroid of its records (SPARQL)."""
-        if self.cfg.street_level != "centroid":
-            return None
         r = self.kg.street_nearest_to_centroid(street)
         return self._row_res(r, route, "street-centroid") if r is not None else None
 
-    def _boost(self, f: np.ndarray, p) -> np.ndarray:
-        """Soft place boost from the KG hierarchy (inMunicipality / inSettlement). Never a filter."""
-        c = self.cfg
-        if (c.place_boost_muni <= 0 and c.place_boost_settlement <= 0) or not (
-            p.municipality or p.settlement
-        ):
-            return f
-        out = f.copy()
-        pos = out > 0
-        if p.municipality and c.place_boost_muni > 0:
-            out[pos & (self.muni_arr == p.municipality)] += c.place_boost_muni
-        if p.settlement and c.place_boost_settlement > 0:
-            out[pos & (self.settle_arr == p.settlement)] += c.place_boost_settlement
-        return out
+    def _best_by_ir(self, rows: Sequence[Row], f_full: np.ndarray) -> Row:
+        """The object with the best fused IR score (ties: the lower gazetteer row)."""
+        return max(rows, key=lambda r: (float(f_full[r.row]) if r.row >= 0 else 0.0, -r.row))
+
+    def _best_street(self, gs: np.ndarray) -> int:
+        """The street entity with the best street-only IR score, -1 when none matches."""
+        return int(np.argmax(gs)) if len(gs) and float(gs.max()) > 0 else -1
 
     def _exact_streets(self, p, gs: np.ndarray, numbers: Sequence[int] = ()) -> list[int]:
         """Street entities whose normalised name or alias equals the parsed street name (IR score order).
@@ -273,8 +253,6 @@ class HybridResolver:
         only then. Streets in the mentioned municipality or settlement come first (a soft preference: the
         mention may be wrong).
         """
-        if not self.cfg.exact_name_streets:
-            return []
         names = self.kg.streets_by_name
         type_word = bool(_TYPE_WORD.search(p.street_name.lower()))
         found: list[int] = []
@@ -282,7 +260,7 @@ class HybridResolver:
             # "ул. 10" is "Улица 10" first (a village street named by its number); only if no such
             # street exists is it read literally (a street called "10")
             for reading in dict.fromkeys((ul_digit_rewrite(text), text)):
-                toks = [t for t in analyze(reading) if t not in TYPE_WORDS]
+                toks = _street_tokens(reading)
                 if toks:
                     found.extend(names.get(frozenset(toks), []))
                 if toks or type_word:
@@ -303,7 +281,7 @@ class HybridResolver:
     def _place_only(self, f: np.ndarray, p) -> Resolution | None:
         """A query that names nothing but a municipality or settlement ("Шуто Оризари", "Opština Karpoš"):
         its place record, else the municipality centroid (SPARQL AVG)."""
-        if not p.mentions or p.landmark or [t for t in analyze(p.street_name) if t not in TYPE_WORDS]:
+        if not p.mentions or p.landmark or _street_tokens(p.street_name):
             return None
         pf = np.where(self.is_place, f, 0.0)
         if float(pf.max()) > 0:
@@ -311,7 +289,6 @@ class HybridResolver:
         return self._fallback(p.municipality)
 
     def _general(self, f: np.ndarray, p, route: str = "general") -> Resolution:
-        f = self._boost(f, p)
         top = float(f.max()) if f.size else 0.0
         if top <= 0:
             return self._fallback(p.municipality)
@@ -324,8 +301,6 @@ class HybridResolver:
                 f = alt
                 top = float(f.max())
                 i0 = int(top_k_indices(f, 1)[0])
-        if not self.cfg.use_ties:
-            return self._res(i0, route, "top1")
         tied = np.flatnonzero(f >= (1.0 - self.cfg.tie_eps) * top)
         if len(tied) > 1 and self.cfg.tie_gap > 0:
             # a chain of scores: stop at the first drop larger than tie_gap ("Кај Џино" x2 at 1.0 must not be
@@ -347,8 +322,7 @@ class HybridResolver:
             rows = kg.objects_with_number(street, hn.num)
             how = "suffix"
         if rows:
-            best = max(rows, key=lambda r: (float(f_full[r.row]) if r.row >= 0 else 0.0, -r.row))
-            return self._row_res(best, "address", how)
+            return self._row_res(self._best_by_ir(rows, f_full), "address", how)
         lo = kg.neighbour(street, hn.num, lower=True)
         hi = kg.neighbour(street, hn.num, lower=False)
         items = [
@@ -359,9 +333,7 @@ class HybridResolver:
             return None
         if fix.ref >= 0:
             return self._res(fix.ref, "address", fix.how)
-        return Resolution(
-            round(fix.lat, COORD_DECIMALS), round(fix.lon, COORD_DECIMALS), None, "address", fix.how
-        )
+        return self._point(fix.lat, fix.lon, "address", fix.how)
 
     def _exact_on_streets(
         self, streets: Sequence[int], hn: HouseNumber, f_full: np.ndarray, name_tokens: Sequence[str]
@@ -381,42 +353,49 @@ class HybridResolver:
             if found:
                 best_rank = min(f[0] for f in found)
                 rows = [f[2] for f in found if f[0] == best_rank]
-                best = max(rows, key=lambda r: (float(f_full[r.row]) if r.row >= 0 else 0.0, -r.row))
-                return self._row_res(best, "address", how)
+                return self._row_res(self._best_by_ir(rows, f_full), "address", how)
         return None
+
+    def _address_on_named_streets(
+        self, p, streets: list[int], gs: np.ndarray, f_full: np.ndarray
+    ) -> Resolution:
+        """The house number on streets whose name equals the street part of the query."""
+        hn = p.hn
+        name_tokens = _street_tokens(p.street_name)
+        hit = self._exact_on_streets(streets, hn, f_full, name_tokens)
+        if hit is not None:
+            return hit
+        first: Resolution | None = None
+        for j in streets[: self.cfg.max_streets]:
+            key_tokens = self.kg.streets[j].key.split()
+            eff: HouseNumber | None = hn
+            if str(hn.num) in key_tokens and str(hn.num) not in name_tokens:
+                # the number belongs to the street's own name ("Улица 14"): look for another number
+                others = [c.value for c in p.number_candidates if c.value.num != hn.num]
+                eff = others[0] if others else None
+            res = self._street_level(j, "address") if eff is None else self._place_number(j, eff, f_full)
+            if res is not None and res.detail in ("exact", "suffix"):
+                return res
+            if first is None:
+                first = res
+        if first is None:
+            # no numbered record on the named street: if the IR top-1 record has this number on a street
+            # that matches as well as the best street-only match, it is the answer ("ул. 10 бр. 17" ->
+            # "Улица 10 17"); otherwise the named street's own street-level point, then the place
+            first = (
+                self._ir_exact_number(hn, f_full, gs)
+                or self._street_level(streets[0], "address")
+                or self._fallback(p.municipality)
+            )
+        return first
 
     def _address(self, p, g: np.ndarray, f_full: np.ndarray) -> Resolution | None:
         hn = p.hn
         assert hn is not None
         gs = self._street_scores(g)
         exact_streets = self._exact_streets(p, gs, numbers=[hn.num])
-        name_tokens = [t for t in analyze(p.street_name) if t not in TYPE_WORDS]
         if exact_streets:
-            hit = self._exact_on_streets(exact_streets, hn, f_full, name_tokens)
-            if hit is not None:
-                return hit
-            first: Resolution | None = None
-            for j in exact_streets[: self.cfg.max_streets]:
-                key_tokens = self.kg.streets[j].key.split()
-                eff: HouseNumber | None = hn
-                if str(hn.num) in key_tokens and str(hn.num) not in name_tokens:
-                    # the number belongs to the street's own name ("Улица 14"): look for another number
-                    others = [c.value for c in p.number_candidates if c.value.num != hn.num]
-                    eff = others[0] if others else None
-                res = self._street_level(j, "address") if eff is None else self._place_number(j, eff, f_full)
-                if res is not None and res.detail in ("exact", "suffix"):
-                    return res
-                if first is None:
-                    first = res
-            if first is None:
-                # no numbered record on the named street: if the IR top-1 record has this number on a street
-                # that matches as well as the best street-only match, it is the answer ("ул. 10 бр. 17" ->
-                # "Улица 10 17"); otherwise the named street's own street-level point, then the place
-                ir = self._ir_exact_number(hn, f_full, gs)
-                first = (
-                    ir or self._street_level(exact_streets[0], "address") or self._fallback(p.municipality)
-                )
-            return first
+            return self._address_on_named_streets(p, exact_streets, gs, f_full)
         # no street is named like the query (typos, aliases, POI names): the IR decides which street it is
         if not f_full.size or float(f_full.max()) <= 0:
             return None
@@ -424,10 +403,9 @@ class HybridResolver:
         if ir is not None:
             return ir
         t = int(top_k_indices(f_full, 1)[0])
-        street_t = int(self.row_street[t])
-        best_s = int(np.argmax(gs)) if len(gs) and float(gs.max()) > 0 else -1
         if self.kind[t] not in ("address", "street") or self.has_name[t]:
             return None  # a named object (POI, place): not an address with a missing number
+        street_t, best_s = int(self.row_street[t]), self._best_street(gs)
         street = street_t if (self._street_ok(street_t, best_s, gs) and street_t >= 0) else best_s
         if street < 0:
             return None
@@ -448,8 +426,7 @@ class HybridResolver:
         if t_hn is None or t_hn.num != hn.num:
             return None
         street_t = int(self.row_street[t])
-        best_s = int(np.argmax(gs)) if len(gs) and float(gs.max()) > 0 else -1
-        if self._street_ok(street_t, best_s, gs) or street_t < 0:
+        if self._street_ok(street_t, self._best_street(gs), gs) or street_t < 0:
             return self._res(t, "address", "ir-top1")
         return None
 
@@ -468,11 +445,7 @@ class HybridResolver:
         every query word (place and city words aside)."""
         if p.bb or _TYPE_WORD.search(p.street_name.lower()):
             return False
-        if (
-            not [t for t in analyze(p.street_name) if t not in TYPE_WORDS]
-            or not f.size
-            or float(f.max()) <= 0
-        ):
+        if not _street_tokens(p.street_name) or not f.size or float(f.max()) <= 0:
             return (
                 True  # nothing before the preposition ("Кај Џино"): there is no street to anchor a landmark
             )
@@ -520,30 +493,24 @@ class HybridResolver:
         for _, _, li, j in pairs:
             rows = self.kg.near_on_street(j, li, cfg.landmark_radius_m)
             rows = [r for r in rows if r.row >= 0]
-            if not rows:
-                continue
-            if cfg.landmark_policy == "landmark":
-                break
-            pool = [r.row for r in rows if not self.is_segment[r.row]] or [r.row for r in rows]
-            if cfg.landmark_policy == "nearest":
-                return self._res(pool[0], "landmark", "nearest")  # the query orders by distance
-            return self._res(self._choose(pool), "landmark", f"medoid({len(pool)})")
+            if rows:
+                pool = [r.row for r in rows if not self.is_segment[r.row]] or [r.row for r in rows]
+                return self._res(self._choose(pool), "landmark", f"medoid({len(pool)})")
         return self._res(lidx[0], "landmark", "landmark-only")
 
     # ------------------------------------------------------------------------------------------
     # Driver
     # ------------------------------------------------------------------------------------------
     def _resolve_chunk(self, texts: Sequence[str]) -> list[Resolution]:
-        cfg = self.cfg
         parsed = [parse_query(t, self.places) for t in texts]
         jobs: list[tuple[int, str, str]] = []
         for qi, p in enumerate(parsed):
             jobs.append((qi, "full", p.ir_text or p.text))
             if p.ir_text and analyze(p.ir_text) != analyze(p.text) and self._glued_word_in_index(p.text):
                 jobs.append((qi, "raw", p.text))  # "Кордис1" is a name in the gazetteer: do not split it
-            if cfg.use_address_route and p.hn is not None:
+            if p.hn is not None:
                 jobs.append((qi, "street", p.street_name or p.street_core or p.street_text or p.ir_text))
-            elif cfg.use_landmark_route and p.landmark:
+            elif p.landmark:
                 jobs.append((qi, "street", p.street_name or p.street_core or p.street_text))
                 jobs.append((qi, "landmark", p.landmark))
         mats = self._fused([j[2] for j in jobs]) if jobs else np.zeros((0, self.n))
@@ -555,20 +522,15 @@ class HybridResolver:
                 f = rows[(qi, "raw")]
             res: Resolution | None = None
             try:
-                if cfg.use_address_route and p.hn is not None:
+                if p.hn is not None:
                     res = self._address(p, rows[(qi, "street")], f)
-                elif (
-                    cfg.use_landmark_route
-                    and p.landmark
-                    and (qi, "landmark") in rows
-                    and not self._is_poi_name(p, f)
-                ):
+                elif p.landmark and not self._is_poi_name(p, f):
                     res = self._landmark(p, rows[(qi, "street")], rows[(qi, "landmark")])
             except Exception as exc:  # noqa: BLE001 - a route failure falls back to the general route
                 log.warning("hybrid route failed (%s: %s); using the general route", type(exc).__name__, exc)
                 res = None
             if res is None:
-                res = self._place_only(f, p) if self.cfg.place_queries else None
+                res = self._place_only(f, p)
             out.append(res if res is not None else self._general(f, p))
         return out
 

@@ -58,14 +58,9 @@ ALL = ("train3k", "train_K5", "train_stress", "missnum_train")
 SWEEPS: dict[str, tuple[str, tuple[str, ...], list[tuple[str, dict[str, Any], float | None]]]] = {
     "defaults": ("Final defaults (no variation)", ALL, []),
     "radius": (
-        "Landmark radius (m), medoid vs nearest vs landmark point only",
+        "Landmark radius (m)",
         ("train_K5",),
-        [
-            (f"{r} {pol}", {"landmark_radius_m": float(r), "landmark_policy": pol}, None)
-            for r in (80, 100, 125, 150, 175, 200, 250, 400)
-            for pol in ("medoid", "nearest")
-        ]
-        + [("landmark point only", {"landmark_policy": "landmark"}, None)],
+        [(f"{r}", {"landmark_radius_m": float(r)}, None) for r in (80, 100, 125, 150, 175, 200, 250, 400)],
     ),
     "margin": (
         "Street margin",
@@ -73,10 +68,9 @@ SWEEPS: dict[str, tuple[str, tuple[str, ...], list[tuple[str, dict[str, Any], fl
         [(f"{m}", {"street_margin": m}, None) for m in (0.15, 0.3, 0.45, 0.6)],
     ),
     "tie_eps": (
-        "Near-tie epsilon (and ties off)",
+        "Near-tie epsilon",
         ("train3k", "train_stress", "missnum_train"),
-        [(f"{e}", {"tie_eps": e}, None) for e in (0.02, 0.05, 0.1)]
-        + [("ties off", {"use_ties": False}, None)],
+        [(f"{e}", {"tie_eps": e}, None) for e in (0.02, 0.05, 0.1)],
     ),
     "tie_gap": (
         "Tie chain gap",
@@ -88,21 +82,10 @@ SWEEPS: dict[str, tuple[str, tuple[str, ...], list[tuple[str, dict[str, Any], fl
         ("train3k", "train_K5", "missnum_train"),
         [(f"{g:.0f}", {}, g) for g in (500.0, 1000.0, 2000.0)],
     ),
-    "place_boost": (
-        "Soft place boost (municipality / settlement)",
-        ("train3k", "train_stress", "missnum_train"),
-        [(f"muni {b}", {"place_boost_muni": b}, None) for b in (0.1, 0.3)]
-        + [("settlement 0.1", {"place_boost_settlement": 0.1}, None)],
-    ),
     "place_margin": (
         "Place margin (settlement record vs same-named school)",
         ("train3k", "train_stress"),
         [(f"{m}", {"place_margin": m}, None) for m in (0.0, 0.15, 0.3, 0.5, 0.8)],
-    ),
-    "exact_name": (
-        "Exact-name street rule",
-        ("train3k", "missnum_train"),
-        [("off", {"exact_name_streets": False}, None)],
     ),
 }
 

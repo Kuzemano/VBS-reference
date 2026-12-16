@@ -104,12 +104,8 @@ def test_landmark_without_a_street_near_it_uses_the_landmark_location(hr) -> Non
     assert (r.route, r.osm_id, r.detail) == ("landmark", "node/501", "landmark-only")
 
 
-def test_landmark_policy_and_radius_are_configurable(synth) -> None:
-    wide = HybridResolver.build(synth, config=HybridConfig(landmark_radius_m=3000, landmark_policy="nearest"))
-    assert wide.resolve_all(["Партизанска бб, до Рамстор"])[0].osm_id == "node/502"
-    only = wide.with_config(landmark_policy="landmark")
-    assert only.resolve_all(["Партизанска бб, до Рамстор"])[0].osm_id == "node/501"
-    tiny = wide.with_config(landmark_radius_m=10)
+def test_landmark_radius_is_configurable(synth) -> None:
+    tiny = HybridResolver.build(synth, config=HybridConfig(landmark_radius_m=10))
     assert tiny.resolve_all(["Партизанска бб, до Рамстор"])[0].detail == "landmark-only"
 
 
@@ -137,12 +133,6 @@ def test_number_inside_a_poi_name_does_not_trigger_the_address_route(synth) -> N
     assert h.resolve_all(["Gallery 7, Скопје"])[0].osm_id == "node/900"
 
 
-def test_soft_place_boost_is_a_boost_not_a_filter(synth) -> None:
-    h = HybridResolver.build(synth, config=HybridConfig(place_boost_muni=0.3))
-    r = h.resolve_all(["Асномска, Центар"])[0]
-    assert not isinstance(r, Exception) and r.osm_id is not None  # the Karposh street is still found
-
-
 def test_fallback_chain(hr) -> None:
     c = hr._fallback("Карпош")
     assert (c.route, c.detail) == ("fallback", "municipality-centroid")
@@ -155,11 +145,10 @@ def test_fallback_chain(hr) -> None:
     j = hr.kg.street_of[next(i for i, r in enumerate(hr.records) if r["osm_id"] == "node/108")]
     sl = hr._street_level(j, "address")
     assert sl is not None and sl.detail == "street-centroid"
-    assert hr.with_config(street_level="none")._street_level(j, "address") is None
 
 
 def test_ties_choose_the_medoid_of_the_street(synth) -> None:
-    h = HybridResolver.build(synth, config=HybridConfig(use_ties=True, tie_eps=0.5))
+    h = HybridResolver.build(synth, config=HybridConfig(tie_eps=0.5))
     r = h.resolve_all(["Илинденска"])[0]
     assert r.osm_id is not None and r.detail.startswith(("tie-medoid", "top1"))
 

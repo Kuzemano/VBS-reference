@@ -148,6 +148,7 @@ def build_split(
 
 
 def main(argv: list[str] | None = None) -> int:
+    sys.stdout.reconfigure(encoding="utf-8")  # before argparse: --help prints Cyrillic on a cp1252 console
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gazetteer", default="data/processed/gazetteer.jsonl")
     ap.add_argument("--out-dir", default="data/queries")
@@ -156,7 +157,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n-train", type=int, default=600)
     args = ap.parse_args(argv)
     out = Path(args.out_dir)
-    sys.stdout.reconfigure(encoding="utf-8")
     for name, qn, n, seed in (
         ("missnum", "dev", args.n_dev, args.seed),
         ("missnum_train", "train", args.n_train, args.seed + 1),

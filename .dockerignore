@@ -3,12 +3,14 @@ venv/
 .git/
 .gitignore
 .claude/
-data/
+# generated data stays out; the frozen PBF is needed by the gazetteer stage (scripts/ and src/ too)
+data/processed/
+data/queries/
+data/handmade/
 artifacts/
 reports/
 experiments/
 tests/
-scripts/
 out/
 tmp/
 **/__pycache__/
@@ -18,5 +20,3 @@ tmp/
 .mypy_cache/
 **/*.egg-info/
 *.md
-!requirements.txt
-requirements-dev.txt

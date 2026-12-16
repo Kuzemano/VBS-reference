@@ -44,6 +44,14 @@ selection logic that is not a SPARQL query; each constant is tuned on train (`re
 | whole query is one POI name | a query with no `бб` and no street-type word is not a landmark query when nothing precedes the preposition ("Кај Џино"), when the IR top-1 record's own name contains a landmark preposition (a flag computed from the name at index time: "ресторан Кај Злате", a typo in "Жичница до Милениумски крст - Водно" and "Кај Перо, Орце Николов" all have the POI as IR top-1), or when its `name` field covers every query word | none |
 | tie set | the near-tied set is the chain of IR scores within `tie_eps` of the top that breaks at the first drop larger than `tie_gap` | 0.05 / 0.02 |
 
+Three more places where Python selects or builds structure, declared here so that nothing is hidden:
+
+| place | what it does | why it is acceptable |
+|---|---|---|
+| `max()` by IR score among same-number SPARQL results (`hybrid._place_number`, `_exact_on_streets`) | when SPARQL returns several objects with the same house number on a street (a building way and its address node), the one with the highest IR score is taken | the candidates come from SPARQL and the ranking key is the IR score; no geometry is involved |
+| single-linkage split of same-named streets at 1000 m (`kg._components`, scipy `cKDTree`) | builds the `gz:Street` entities when the graph is created: records with the same normalised name and settlement that lie within 1000 m of each other form one street | graph construction (entity resolution by name equality plus a distance threshold), done once before any query; the constant is tuned on train |
+| the KG is built from our own jsonl projection | the graph has point geometry only (`POINT(lon lat)`, as in the gazetteer record); street ways are one point each | the organisers' `gazetteer.ttl` is loaded only when it uses this vocabulary (`gz:` namespace declared in its head and nearly every record found by `gz:osmId`); a foreign-vocabulary file is ignored, with the reason logged, and the graph is built from `gazetteer.jsonl` instead |
+
 Two more readings are fixed-table rewrites, not rankings: `ул. 10` / `ul.10` is read as `Улица 10` (a village
 street named by its number) before it is read literally as a street called "10"; the glued word `Кордис1` is not
 split when it is itself an index term.

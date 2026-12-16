@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
+import os
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -62,7 +64,8 @@ def iter_jsonl(
     st = stats if stats is not None else {}
     for k in ("lines", "blank", "invalid_json", "non_object", "yielded"):
         st.setdefault(k, 0)
-    with open(path, encoding="utf-8-sig", errors="strict" if strict else "replace") as fh:
+    opener = gzip.open if str(path).endswith(".gz") else open  # a compressed gazetteer is read as is
+    with opener(path, "rt", encoding="utf-8-sig", errors="strict" if strict else "replace") as fh:
         for lineno, raw in enumerate(fh, start=1):
             line = clean_line(raw)
             if not line:
@@ -94,21 +97,53 @@ def read_jsonl(path: str | Path, *, strict: bool = False) -> list[dict[str, Any]
     return list(iter_jsonl(path, strict=strict))
 
 
-def write_jsonl(path: str | Path, rows: Iterable[dict[str, Any]]) -> int:
+def _dumps_row(row: dict[str, Any]) -> str:
+    """One JSON line that is guaranteed to encode as UTF-8.
+
+    ``ensure_ascii=False`` keeps Cyrillic readable, but an escaped lone surrogate in a value (``"q\\ud800x"``)
+    would be emitted raw and fail at encoding time; such a row is written with ``ensure_ascii=True`` instead,
+    which round-trips the exact string. NaN / infinity raise ``ValueError`` (not valid JSON).
+    """
+    # allow_nan=False: NaN/Infinity are not valid JSON and must never reach an output file.
+    text = json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(", ", ": "))
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(row, ensure_ascii=True, allow_nan=False, separators=(", ", ": "))
+    return text
+
+
+def write_jsonl(path: str | Path, rows: Iterable[dict[str, Any]], *, skip_bad_rows: bool = False) -> int:
     """Write rows as UTF-8 JSONL with ``ensure_ascii=False`` and ``\\n`` line endings. Returns the row count.
 
     Parent directories are created. Key order is preserved as given (callers control determinism).
-    Raises ``ValueError`` if a row contains NaN or infinity (not valid JSON).
+    The file is written to ``<path>.tmp`` and moved over ``path`` with ``os.replace`` only when complete, so a
+    failure part-way leaves a previous file intact (and no half-written one). A row that cannot be serialised
+    raises ``ValueError`` (NaN, infinity), or is logged and left out when ``skip_bad_rows`` is true.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
     n = 0
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        for row in rows:
-            # allow_nan=False: NaN/Infinity are not valid JSON and must never reach an output file.
-            fh.write(json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(", ", ": ")))
-            fh.write("\n")
-            n += 1
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            for row in rows:
+                try:
+                    line = _dumps_row(row)
+                except (ValueError, TypeError, RecursionError) as exc:
+                    if not skip_bad_rows:
+                        raise
+                    log.error(
+                        "dropping a row that cannot be written as JSON (%s: %s)", type(exc).__name__, exc
+                    )
+                    continue
+                fh.write(line)
+                fh.write("\n")
+                n += 1
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return n
 
 

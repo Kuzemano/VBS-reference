@@ -61,6 +61,7 @@ log = logging.getLogger(__name__)
 _CHUNK = 64
 _PREP_WORDS = frozenset(p[0] for p in LANDMARK_PREPS if len(p) == 1)
 CITY_TOKENS = frozenset(analyze(w)[0] for w in CITY_WORDS if analyze(w))
+COORD_DECIMALS = 7  # interpolated and averaged points are written with 7 decimals (about 1 cm)
 MAX_TIED = 30  # candidates in one SPARQL expected-loss choice (its cost grows with the square)
 MAX_EXACT_STREETS = 200  # same-named streets (village "Улица 4" exists in dozens of settlements)
 _TYPE_WORD = re.compile(r"(?<!\w)(?:ул|улица|ul|ulica|rr|rruga)(?!\w)")
@@ -222,15 +223,23 @@ class HybridResolver:
     def _row_res(self, r: Row, route: str, detail: str) -> Resolution:
         if r.row >= 0:
             return self._res(r.row, route, detail)
-        return Resolution(r.lat, r.lon, None, route, detail)
+        return Resolution(round(r.lat, COORD_DECIMALS), round(r.lon, COORD_DECIMALS), None, route, detail)
 
     def _fallback(self, municipality: str | None) -> Resolution:
         """Municipality centroid (SPARQL AVG), then the city centre."""
         c = self.kg.municipality_centroid(municipality) if municipality else None
         if c is not None:
-            return Resolution(c[0], c[1], None, "fallback", "municipality-centroid")
+            return Resolution(
+                round(c[0], COORD_DECIMALS),
+                round(c[1], COORD_DECIMALS),
+                None,
+                "fallback",
+                "municipality-centroid",
+            )
         c = self.kg.municipality_centroid(None) or self.centre
-        return Resolution(c[0], c[1], None, "fallback", "city-centre")
+        return Resolution(
+            round(c[0], COORD_DECIMALS), round(c[1], COORD_DECIMALS), None, "fallback", "city-centre"
+        )
 
     def _street_level(self, street: int, route: str) -> Resolution | None:
         """A street without a usable number: its point nearest to the centroid of its records (SPARQL)."""
@@ -350,7 +359,9 @@ class HybridResolver:
             return None
         if fix.ref >= 0:
             return self._res(fix.ref, "address", fix.how)
-        return Resolution(fix.lat, fix.lon, None, "address", fix.how)
+        return Resolution(
+            round(fix.lat, COORD_DECIMALS), round(fix.lon, COORD_DECIMALS), None, "address", fix.how
+        )
 
     def _exact_on_streets(
         self, streets: Sequence[int], hn: HouseNumber, f_full: np.ndarray, name_tokens: Sequence[str]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -372,8 +373,13 @@ def test_a_real_landmark_query_still_uses_the_landmark_route_when_the_street_is_
     assert prep_hr.resolve_all(["Партизанска бб, до Аптека Зегин"])[0].route == "landmark"
 
 
+# GEOLOC_STRICT_DATA=1: the test FAILS (instead of skipping) when the built gazetteer is missing
+STRICT = os.environ.get("GEOLOC_STRICT_DATA") == "1"
+
+
 @pytest.mark.skipif(
-    not (ROOT / "data" / "processed" / "gazetteer.jsonl").is_file(), reason="no built gazetteer"
+    not (ROOT / "data" / "processed" / "gazetteer.jsonl").is_file() and not STRICT,
+    reason="no built gazetteer",
 )
 def test_real_gazetteer_preposition_pois_are_no_worse_than_pure() -> None:
     """The 20 gazetteer POIs whose names contain a landmark preposition: as written, with the municipality,
@@ -556,3 +562,13 @@ def test_ul_digit_is_read_literally_when_no_numbered_street_of_that_name_exists(
     hr = HybridResolver.build(only_literal)
     r = hr.resolve_all(["ул. 1 бр. 5"])[0]
     assert (r.route, r.osm_id) == ("address", "n/5")
+
+
+def test_interpolated_and_averaged_points_are_rounded_to_seven_decimals(hr) -> None:
+    for q in ("Илинденска 5", "Илинденска 6", "Улица 4 бр. 5, Драчево", "zzzzzzzz qqqqqqqq"):
+        r = _at(hr, q)
+        assert r.osm_id is None, q
+        for v in (r.lat, r.lon):
+            assert round(v, 7) == v
+    c = hr._fallback("Карпош")
+    assert round(c.lat, 7) == c.lat and round(c.lon, 7) == c.lon

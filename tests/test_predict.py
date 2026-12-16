@@ -564,18 +564,18 @@ def test_run_level_crash_in_gazetteer_loading_uses_constant_centre(tmp_path: Pat
 
 
 def test_run_level_crash_during_prediction_still_writes_fallback(tmp_path: Path, monkeypatch) -> None:
-    # build_predictions is also the fallback path, so fail only the first call
+    # build_predictions is also the fallback path and the provisional file's: fail only the real pass (call 2)
     real = predict.build_predictions
     calls = {"n": 0}
 
     def once(*a, **k):
         calls["n"] += 1
-        if calls["n"] == 1:
+        if calls["n"] == 2:
             raise MemoryError
         return real(*a, **k)
 
     monkeypatch.setattr(predict, "build_predictions", once)
-    stats, rows, _ = _run(_make_input(tmp_path, [_q("a", "Рамстор")]), tmp_path / "out")
+    stats, rows, _ = _run(_make_input(tmp_path, [_q("a", "Рамстор")]), tmp_path / "out", "pure")
     _assert_all_fallback(rows, ["a"], GAZ_CENTRE)
     assert stats.fatal_error.startswith("MemoryError")
 

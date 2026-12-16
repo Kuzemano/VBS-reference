@@ -35,6 +35,7 @@ import re
 import statistics
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,6 +63,17 @@ PREDICTIONS_NAME = "predictions.jsonl"
 # Used only if the gazetteer has no usable address/poi records. Central Skopje.
 FALLBACK_CONSTANT: tuple[float, float] = (42.0, 21.43)
 CENTRE_KINDS = frozenset({"address", "poi"})
+MODE_ENV = "GEOLOC_MODE"  # default mode of the command line (the image sets it from its MODE build argument)
+BACKUP_ENV = "GEOLOC_BACKUP_GAZETTEER"
+DEFAULT_BACKUP = "/opt/geoloc/gazetteer.jsonl"  # baked into the image: our own extraction of the same map
+MIN_USABLE_RECORDS = 1000  # fewer usable organiser records than this: the backup gazetteer is used instead
+# Fixed synonym table for gazetteer "kind" labels (I/O normalisation: strip, lower-case, then this table).
+KIND_SYNONYMS: dict[str, str] = {
+    **dict.fromkeys(("address", "addr", "house"), "address"),
+    **dict.fromkeys(("poi", "named_object", "amenity", "shop", "object"), "poi"),
+    **dict.fromkeys(("street", "highway", "road", "way"), "street"),
+    **dict.fromkeys(("place", "settlement", "municipality", "admin", "locality"), "place"),
+}
 CANDIDATES_K = 50
 
 # Gazetteer fields kept in memory (everything else, e.g. "tags" and "members", is dropped on load).
@@ -79,6 +91,79 @@ _ID_IN_BROKEN_LINE = re.compile(
 USABLE_FRACTION_ERROR = 0.5  # log at ERROR level if fewer than this share of non-empty lines is usable
 
 
+def normalise_kind(kind: Any, unknown: Counter[str] | None = None) -> Any:
+    """Canonical ``kind`` (``address``/``poi``/``street``/``place``) for a label, by a fixed synonym table.
+
+    The label is stripped and lower-cased first. A label that is not in the table is returned unchanged (and
+    counted in ``unknown``); a non-string is returned unchanged.
+    """
+    if not isinstance(kind, str):
+        return kind
+    canon = KIND_SYNONYMS.get(kind.strip().lower())
+    if canon is None:
+        if unknown is not None:
+            unknown[kind] += 1
+        return kind
+    return canon
+
+
+def gazetteer_candidates(input_dir: Path) -> list[Path]:
+    """Where the organisers' gazetteer may be, in search order (existing files only).
+
+    ``<input>/gazetteer/gazetteer.jsonl``, ``<input>/gazetteer.jsonl``, then the only ``*.jsonl`` or
+    ``*.jsonl.gz`` inside ``<input>/gazetteer/``.
+    """
+    out = [p for p in (input_dir / GAZETTEER_REL, input_dir / "gazetteer.jsonl") if p.is_file()]
+    folder = input_dir / "gazetteer"
+    if folder.is_dir():
+        files = sorted(
+            p for p in folder.iterdir() if p.is_file() and p.name.endswith((".jsonl", ".jsonl.gz"))
+        )
+        if len(files) == 1 and files[0] not in out:
+            out.append(files[0])
+    return out
+
+
+def load_gazetteer_with_backup(input_dir: Path, report: dict[str, int] | None = None) -> list[dict[str, Any]]:
+    """The organisers' gazetteer, or our baked backup when theirs has fewer than ``MIN_USABLE_RECORDS``.
+
+    The first candidate (see :func:`gazetteer_candidates`) with enough usable records wins. If none has, the
+    backup (``$GEOLOC_BACKUP_GAZETTEER``, default ``/opt/geoloc/gazetteer.jsonl``) is used when it exists and
+    has more records, with an ERROR in the log; otherwise the largest organiser result is returned (possibly
+    tiny or empty: the caller then uses the constant fallback).
+    """
+    best: list[dict[str, Any]] = []
+    for path in gazetteer_candidates(input_dir) or [input_dir / GAZETTEER_REL]:
+        counters: dict[str, int] = {}
+        records = load_gazetteer(path, counters)
+        if len(records) >= MIN_USABLE_RECORDS:
+            if report is not None:
+                report.update(counters)
+            return records
+        if len(records) > len(best):
+            best = records
+            if report is not None:
+                report.update(counters)
+    backup = Path(os.environ.get(BACKUP_ENV, DEFAULT_BACKUP))
+    if backup.is_file():
+        counters = {}
+        records = load_gazetteer(backup, counters)
+        if len(records) > len(best):
+            log.error(
+                "organiser gazetteer under %s has only %d usable records (< %d): USING THE BACKUP %s "
+                "(%d records)",
+                input_dir,
+                len(best),
+                MIN_USABLE_RECORDS,
+                backup,
+                len(records),
+            )
+            if report is not None:
+                report.update(counters)
+            return records
+    return best
+
+
 def load_gazetteer(path: Path, report: dict[str, int] | None = None) -> list[dict[str, Any]]:
     """Read gazetteer records, skipping unusable rows. Never raises on bad content.
 
@@ -92,6 +177,8 @@ def load_gazetteer(path: Path, report: dict[str, int] | None = None) -> list[dic
     st: dict[str, int] = {}
     bad_coord = 0
     read_error = ""
+    kinds: Counter[str] = Counter()
+    unknown: Counter[str] = Counter()
     try:
         for row in iter_jsonl(path, stats=st):
             coord = parse_coord(row.get("lat"), row.get("lon"))
@@ -100,10 +187,19 @@ def load_gazetteer(path: Path, report: dict[str, int] | None = None) -> list[dic
                 continue
             rec = {k: row.get(k) for k in _KEEP_FIELDS}
             rec["lat"], rec["lon"] = coord
+            rec["kind"] = normalise_kind(rec["kind"], unknown)
+            kinds[str(rec["kind"])] += 1
             records.append(rec)
     except Exception as exc:  # noqa: BLE001 - incl. OSError, MemoryError, RecursionError: keep what we have
         read_error = f"{type(exc).__name__}: {exc}"
         log.error("cannot (fully) read gazetteer %s: %s (using what was read)", path, read_error)
+    if kinds:
+        log.info("gazetteer kinds: %s", ", ".join(f"{k}={n}" for k, n in sorted(kinds.items())))
+    if unknown:
+        log.warning(
+            "gazetteer has unknown kind labels (kept as they are; treated as POIs): %s",
+            ", ".join(f"{k!r} x{n}" for k, n in sorted(unknown.items())),
+        )
     non_empty = st.get("lines", 0)
     kept = len(records)
     counters = {
@@ -470,8 +566,21 @@ def _hybrid_resolve(resolver: Any, queries: list[QueryRow], stats: RunStats) -> 
         return None
 
 
+def _write_provisional(
+    output_dir: Path, make_rows: Callable[[], list[dict[str, Any]]], centre: tuple[float, float]
+) -> None:
+    """Atomically store a complete, contract-valid predictions file early in the run (never raises)."""
+    try:
+        rows = check_contract(make_rows(), centre)
+        write_jsonl(output_dir / PREDICTIONS_NAME, rows, skip_bad_rows=True)
+        log.info("provisional predictions written (%d rows)", len(rows))
+    except Exception as exc:  # noqa: BLE001 - a missing provisional file must not stop the run
+        log.error("could not write the provisional predictions: %s: %s", type(exc).__name__, exc)
+
+
 def _predict_all(
     input_dir: Path,
+    output_dir: Path,
     queries: list[QueryRow],
     stats: RunStats,
     candidates_out: Path | None,
@@ -479,7 +588,7 @@ def _predict_all(
     variant: str = DEFAULT_VARIANT,
 ) -> list[dict[str, Any]]:
     """Gazetteer -> index -> predictions. May raise; :func:`run` guards it."""
-    records = load_gazetteer(input_dir / GAZETTEER_REL)
+    records = load_gazetteer_with_backup(input_dir)
     stats.n_gazetteer = len(records)
     stats.centre = city_centre(records)
     log.info("gazetteer: %d usable records; fallback centre %.6f, %.6f", len(records), *stats.centre)
@@ -500,15 +609,31 @@ def _predict_all(
             retriever.bm25.n_terms,
             stats.index_seconds,
         )
-        resolver = None
-        if mode == "hybrid":
-            resolver = _build_hybrid(records, retriever, input_dir, stats)
         t2 = time.perf_counter()
         uniq = dedupe_queries(queries, RunStats())
         found = _pure_search(retriever, uniq)
+
+        def pure_locate(text: str) -> dict[str, Any] | None:
+            res = found.get(text)
+            if res is None:  # cannot happen for a text taken from the deduplicated queries
+                res = retriever.search_batch([text], CANDIDATES_K)[0]
+            if isinstance(res, Exception):
+                raise res
+            return retriever.records[res[0].index] if res else None
+
+        resolver = None
         chosen: dict[str, Any] | None = None
-        if resolver is not None:
-            chosen = _hybrid_resolve(resolver, uniq, stats)
+        if mode == "hybrid":
+            # the pure ranking is complete: store it as a provisional, contract-valid answer, so that a run
+            # killed during the (slower) hybrid pass still leaves a full predictions file
+            _write_provisional(
+                output_dir,
+                lambda: build_predictions(queries, pure_locate, stats.centre, RunStats()),
+                stats.centre,
+            )
+            resolver = _build_hybrid(records, retriever, input_dir, stats)
+            if resolver is not None:
+                chosen = _hybrid_resolve(resolver, uniq, stats)
 
         def locate(text: str) -> dict[str, Any] | None:
             if chosen is not None:
@@ -516,12 +641,7 @@ def _predict_all(
                 if hres is not None and not isinstance(hres, Exception):
                     return hres.as_record()
                 stats.n_hybrid_fallback += 1  # a hybrid failure for this query: the pure ranking answers
-            res = found.get(text)
-            if res is None:  # cannot happen for a text taken from the deduplicated queries
-                res = retriever.search_batch([text], CANDIDATES_K)[0]
-            if isinstance(res, Exception):
-                raise res
-            return retriever.records[res[0].index] if res else None
+            return pure_locate(text)
 
         rows = build_predictions(queries, locate, stats.centre, stats)
         stats.predict_seconds = time.perf_counter() - t2
@@ -570,9 +690,15 @@ def run(
             "reading %s failed: %s; continuing with the %d queries read", queries_path, exc, len(queries)
         )
 
+    # a complete file of centre rows exists before anything slow starts (a timeout or OOM kill still scores)
+    _write_provisional(
+        output_dir,
+        lambda: build_predictions(queries, lambda _t: None, FALLBACK_CONSTANT, RunStats()),
+        FALLBACK_CONSTANT,
+    )
     rows: list[dict[str, Any]] | None = None
     try:
-        rows = _predict_all(input_dir, queries, stats, candidates_out, mode, variant)
+        rows = _predict_all(input_dir, output_dir, queries, stats, candidates_out, mode, variant)
     except Exception as exc:  # noqa: BLE001 - last resort, see docstring
         stats.fatal_error = f"{type(exc).__name__}: {exc}"
         log.exception("FATAL in gazetteer/index/prediction (%s): writing fallback rows for every query", exc)
@@ -580,7 +706,14 @@ def run(
         rows = build_predictions(queries, lambda _t: None, stats.centre, stats)
 
     rows = check_contract(rows, stats.centre, stats)
-    write_jsonl(output_dir / PREDICTIONS_NAME, rows)
+    try:
+        write_jsonl(output_dir / PREDICTIONS_NAME, rows, skip_bad_rows=True)
+    except Exception as exc:  # noqa: BLE001 - the provisional file written earlier stays in place
+        log.error(
+            "could not write the final predictions (%s: %s); the provisional file stays",
+            type(exc).__name__,
+            exc,
+        )
     stats.n_output = len(rows)
 
     stats.total_seconds = time.perf_counter() - t0
@@ -602,13 +735,29 @@ def run(
     return stats
 
 
+def env_mode() -> str:
+    """The mode from ``$GEOLOC_MODE`` (how the image picks pure or hybrid); invalid or unset: the default."""
+    raw = os.environ.get(MODE_ENV, "").strip().lower()
+    if not raw:
+        return DEFAULT_MODE
+    if raw not in MODES:
+        log.error("%s=%r is not one of %s; using %s", MODE_ENV, raw, ", ".join(MODES), DEFAULT_MODE)
+        return DEFAULT_MODE
+    return raw
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m geoloc.predict", description=__doc__.split("\n\n")[0])
     ap.add_argument("--input", default=os.environ.get("GEOLOC_INPUT", DEFAULT_INPUT), help="input directory")
     ap.add_argument(
         "--output", default=os.environ.get("GEOLOC_OUTPUT", DEFAULT_OUTPUT), help="output directory"
     )
-    ap.add_argument("--mode", choices=MODES, default=DEFAULT_MODE)
+    ap.add_argument(
+        "--mode",
+        choices=MODES,
+        default=None,
+        help=f"default: ${MODE_ENV} if set (an invalid value is logged and ignored), else {DEFAULT_MODE}",
+    )
     ap.add_argument(
         "--candidates-out",
         default=None,
@@ -621,9 +770,11 @@ def main(argv: list[str] | None = None) -> int:
         help="experiment switch for pure and hybrid: ablation ladder step A-D (default D = production)",
     )
     args = ap.parse_args(argv)
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    if args.mode is None:
+        args.mode = env_mode()
     if args.mode not in IMPLEMENTED_MODES:
         ap.error(f"mode {args.mode!r} is not implemented yet (available: {', '.join(IMPLEMENTED_MODES)})")
-    logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     input_dir, output_dir = Path(args.input), Path(args.output)
     cand = Path(args.candidates_out) if args.candidates_out else None
     run(input_dir, output_dir, args.mode, cand, args.variant)

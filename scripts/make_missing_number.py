@@ -14,15 +14,14 @@ For each of two splits (dev -> ``missnum``, train -> ``missnum_train``) the scri
    and whose street keeps at least two other numbered records after the removal;
 2. removes each target and its exact duplicates (any non-street record with the same normalised street and the
    same normalised number within 200 m, e.g. the building way plus the address node, or a shop that carries
-   the
-   same ``addr:*``) from a copy of the gazetteer;
+   the same ``addr:*``) from a copy of the gazetteer;
 3. writes a ready input directory ``<out-dir>/<name>/{queries.jsonl,key.jsonl,gazetteer/gazetteer.jsonl}``.
 
 All removals of one split go into one shared gazetteer (a removed target is never in the gazetteer used
 for its own query). Removing 300 or 600 targets together is slightly harsher than removing one: a neighbouring
-number is
-sometimes missing too. The key keeps the true coordinates and adds ``removed`` (how many records were dropped
-for this query). Deterministic: fixed seed, id-sorted candidates, gazetteer lines copied verbatim.
+number is sometimes missing too. The key keeps the true coordinates and adds ``removed`` (how many
+records were dropped for this query). Deterministic: fixed seed, id-sorted candidates, gazetteer
+lines copied verbatim.
 """
 
 from __future__ import annotations

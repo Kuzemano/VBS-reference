@@ -160,10 +160,11 @@ Reading the tables: the default is the row equal to `defaults`.
 
 ## Final constants (`HybridConfig`, `kg.STREET_GAP_M`)
 
+The sweeps below were run before the simplification pass that removed the never-varied switches (ablation toggles, place boost, landmark policy `nearest`/`landmark`, `street_level`); the shipped behaviour is the default of each one (medoid landmark policy, centroid street level, exact-name streets on, ties on, no place boost). `scripts.tune_hybrid` still sweeps the numeric constants.
+
 ```
-max_streets 6          exact_name_streets True     street_margin 0.45     tie_eps 0.05  tie_gap 0.02  use_ties True
-place_margin 0.30      place_queries True          place_boost_muni 0     place_boost_settlement 0
-landmark_radius_m 175  landmark_candidates 5       landmark_policy medoid street_level centroid
+max_streets 6          street_margin 0.45     tie_eps 0.05  tie_gap 0.02
+place_margin 0.30      landmark_radius_m 175  landmark_candidates 5
 kg.STREET_GAP_M 1000   hybrid.MAX_TIED 30 (systematic sample above it)
 ```
 

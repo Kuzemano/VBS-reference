@@ -1,15 +1,12 @@
 """Paired bootstrap comparison of two per-query result dumps (from ``scripts.evaluate --dump-per-query``).
 
-    python -m scripts.bootstrap_compare --a baseline_pq.jsonl --b pure_pq.jsonl [--resamples 1000] [--seed
-    20261216]
-        [--label-a baseline --label-b pure] [--out table.md]
+    python -m scripts.bootstrap_compare --a baseline_pq.jsonl --b pure_pq.jsonl [--resamples 1000]
+        [--seed 20261216] [--label-a baseline --label-b pure] [--out table.md]
 
 The same resampled query indices are applied to both runs, so the interval is for the *paired* difference
 ``mean(s_b) - mean(s_a)`` (not for each run separately). Reported: mean difference with a 95% percentile
-interval,
-overall, per K type and per slice (each group is resampled within itself). ``excludes 0`` is true when the
-interval
-does not contain 0. Rows are matched by id; ids present in only one file are an error.
+interval, overall, per K type and per slice (each group is resampled within itself). ``excludes 0`` is true
+when the interval does not contain 0. Rows are matched by id; ids present in only one file are an error.
 """
 
 from __future__ import annotations

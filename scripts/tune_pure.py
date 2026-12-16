@@ -3,16 +3,11 @@
     python -m scripts.tune_pure [--out reports/p4_tuning.md] [--n 3000] [--seeds 1 2]
 
 Grid (reports/p4_retrieval_design.md): hn weight {1,2,3} x place weight {.5,1,2} x alias weight {.5,1} x
-n-gram
-weight alpha {.1,.2,.3}; name = street = 1 are tied and fixed. Two independent train samples (one per seed,
-``--n``
-queries each) are scored with the official metric on the top-1 candidate. The chosen configuration is the
-centre of
-the flat region: among the configurations whose mean score is within ``--flat-tol`` of the best, the one
-with the
-smallest summed grid distance to all the others (ties go to the first in grid order). The chosen weights
-are then
-copied into ``geoloc.retrieval.pure`` as constants.
+n-gram weight alpha {.1,.2,.3}; name = street = 1 are tied and fixed. Two independent train samples (one
+per seed, ``--n`` queries each) are scored with the official metric on the top-1 candidate. The chosen
+configuration is the centre of the flat region: among the configurations whose mean score is within
+``--flat-tol`` of the best, the one with the smallest summed grid distance to all the others (ties go to
+the first in grid order). The chosen weights are then copied into ``geoloc.retrieval.pure`` as constants.
 """
 
 from __future__ import annotations

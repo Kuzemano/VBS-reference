@@ -12,11 +12,11 @@ scripts/
 out/
 tmp/
 **/__pycache__/
-*.py[cod]
+**/*.py[cod]
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-*.egg-info/
+**/*.egg-info/
 *.md
 !requirements.txt
 requirements-dev.txt

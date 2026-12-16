@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import subprocess
@@ -174,10 +175,11 @@ def test_bad_gazetteer_rows_are_skipped(tmp_path: Path, caplog) -> None:
         fh.write('{"osm_id": "x/9", "lat": NaN, "lon": 21.4}\n')
     with caplog.at_level("WARNING"):
         stats, rows, _ = _run(inp, tmp_path / "out")
-    assert stats.n_gazetteer == 2  # the good row and x/7 (valid coordinates, odd text fields)
+    # the good row, x/3 (numeric-string latitude "42.0" is accepted) and x/7 (odd text fields)
+    assert stats.n_gazetteer == 3
     assert rows[0]["osm_id"] == "node/1"
     _assert_valid(rows)
-    assert any("skipped" in m for m in caplog.messages)
+    assert any("1 bad lat/lon" not in m and "bad lat/lon" in m for m in caplog.messages)
 
 
 def test_unreadable_or_empty_gazetteer_uses_constant_fallback(tmp_path: Path) -> None:
@@ -274,8 +276,343 @@ def test_cli_defaults_from_env_vars(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("mode", ["pure", "hybrid"])
-def test_other_modes_alias_baseline(tmp_path: Path, mode: str) -> None:
+def test_unimplemented_modes_exit_with_error(tmp_path: Path, mode: str, capsys) -> None:
+    """P4 flips this: until then pure/hybrid must fail loudly instead of silently running the baseline."""
     inp = _make_input(tmp_path, [_q("a", "Рамстор")])
-    assert predict.main(["--input", str(inp), "--output", str(tmp_path / "o"), "--mode", mode]) == 0
-    got = json.loads((tmp_path / "o" / "predictions.jsonl").read_text(encoding="utf-8"))
-    assert got["osm_id"] == "node/3"
+    with pytest.raises(SystemExit) as ei:
+        predict.main(["--input", str(inp), "--output", str(tmp_path / "o"), "--mode", mode])
+    assert ei.value.code not in (0, None)
+    assert "not implemented yet" in capsys.readouterr().err
+    assert not (tmp_path / "o" / "predictions.jsonl").exists()
+    with pytest.raises(NotImplementedError, match="not implemented yet"):
+        predict.run(inp, tmp_path / "o2", mode)
+
+
+# ----------------------------------------------------------------------------------------------
+# P3 review fixes: input robustness and "never an all-zero submission"
+# ----------------------------------------------------------------------------------------------
+def _write_raw(inp: Path, raw: bytes) -> None:
+    (inp / "queries.jsonl").write_bytes(raw)
+
+
+def test_cr_only_and_mixed_line_endings(tmp_path: Path) -> None:
+    inp = _make_input(tmp_path, None)
+    raw = "\r".join([_q("a", "Рамстор"), _q("b", "Илинденска 3")]) + "\r"
+    _write_raw(inp, raw.encode("utf-8"))
+    _, rows, _ = _run(inp, tmp_path / "o1")
+    assert [r["id"] for r in rows] == ["a", "b"]
+    mixed = _q("a", "Рамстор") + "\r\n" + _q("b", "x") + "\r" + _q("c", "Илинденска 3") + "\n" + _q("d", "y")
+    _write_raw(inp, mixed.encode("utf-8"))
+    _, rows, _ = _run(inp, tmp_path / "o2")
+    assert [r["id"] for r in rows] == ["a", "b", "c", "d"]
+    assert rows[2]["osm_id"] == "node/2"
+
+
+def test_unicode_line_separators_stay_inside_strings(tmp_path: Path) -> None:
+    inp = _make_input(tmp_path, None)
+    line = '{"id": "a\\u2028b", "text": "Рамстор\u2028\u0085 x"}'  # raw U+2028/U+0085 in the text value
+    _write_raw(inp, (line + "\n" + _q("b", "Рамстор") + "\n").encode("utf-8"))
+    _, rows, _ = _run(inp, tmp_path / "o")
+    assert [r["id"] for r in rows] == ["a\u2028b", "b"]
+
+
+def test_mid_file_bom_and_odd_whitespace(tmp_path: Path) -> None:
+    inp = _make_input(tmp_path, None)
+    raw = (
+        "\ufeff"
+        + _q("a", "Рамстор")
+        + "\n"
+        + "\ufeff"
+        + _q("b", "Рамстор")
+        + "\n"  # BOM glued to a later line (concatenated files)
+        + "\u00a0"
+        + _q("c", "Рамстор")
+        + "\u00a0\n"  # NBSP both sides
+        + "\f"
+        + _q("d", "Рамстор")
+        + "\n"
+        + " \ufeff "
+        + _q("e", "Рамстор")
+        + "\n"
+    )
+    _write_raw(inp, raw.encode("utf-8"))
+    _, rows, _ = _run(inp, tmp_path / "o")
+    assert [r["id"] for r in rows] == ["a", "b", "c", "d", "e"]
+    assert all(r["osm_id"] == "node/3" for r in rows)
+
+
+def test_utf16_queries_are_decoded(tmp_path: Path) -> None:
+    inp = _make_input(tmp_path, None)
+    _write_raw(inp, (_q("a", "Рамстор") + "\n").encode("utf-16"))
+    _, rows, _ = _run(inp, tmp_path / "o")
+    assert [(r["id"], r["osm_id"]) for r in rows] == [("a", "node/3")]
+
+
+def test_broken_line_then_valid_line_same_id(tmp_path: Path) -> None:
+    lines = [
+        '{"id": "x", "text": "Рамстор',  # broken: only the id is recoverable
+        _q("y", "Илинденска 3"),
+        _q("x", "Илинденска 3"),  # fully parsed: replaces the recovered-only row (and keeps its position)
+        _q("x", "Рамстор"),  # later full duplicate: ignored (first full row wins)
+        '{"id": "y", "text": "broken again',  # recovered-only after a full row: ignored
+    ]
+    stats, rows, _ = _run(_make_input(tmp_path, lines), tmp_path / "out")
+    assert [r["id"] for r in rows] == ["x", "y"]
+    assert [r["osm_id"] for r in rows] == ["node/2", "node/2"]
+    assert stats.n_duplicates == 3
+
+
+def test_two_broken_lines_same_id_keep_first_then_fallback(tmp_path: Path) -> None:
+    lines = ['{"id": "x", "text": "a', '{"id": "x", "text": "b']
+    _, rows, _ = _run(_make_input(tmp_path, lines), tmp_path / "out")
+    assert [(r["id"], r["lat"], r["lon"]) for r in rows] == [("x", *GAZ_CENTRE)]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected_id"),
+    [
+        ('{"id": 2.5, "text": "broken', 2.5),
+        ('{"id": -0.5e-2, "text": "broken', -0.005),
+        ('{"id": 1E3, "text": "broken', 1000.0),
+        ('{"id": 7, "text": "broken', 7),
+        ('{"id": 0, "text": "broken', 0),
+        ('{"id": "s\\u0436", "text": "broken', "s\u0436"),
+    ],
+)
+def test_ids_recovered_from_broken_lines_use_full_json_number_grammar(
+    line: str, expected_id: object, tmp_path: Path
+) -> None:
+    _, rows, _ = _run(_make_input(tmp_path, [line]), tmp_path / "out")
+    assert [r["id"] for r in rows] == [expected_id]
+    assert type(rows[0]["id"]) is type(expected_id)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"id": 007, "text": "broken',
+        '{"id": 1.5x, "text": "broken',
+        '{"id": 1., "text": "broken',
+        '{"id": +1, "t',
+    ],
+)
+def test_non_json_numbers_are_not_recovered_as_ids(line: str) -> None:
+    assert predict.parse_query_line(line) is None
+
+
+def test_deeply_nested_query_line_does_not_crash(tmp_path: Path) -> None:
+    deep = '{"id": "deep", "text": "x", "z": ' + "[" * 100000 + "]" * 100000 + "}"
+    _, rows, _ = _run(_make_input(tmp_path, [deep, _q("ok", "Рамстор")]), tmp_path / "out")
+    assert [r["id"] for r in rows] == ["deep", "ok"]
+    assert (rows[0]["lat"], rows[0]["lon"]) == GAZ_CENTRE
+
+
+def test_gazetteer_with_invalid_utf8_midfile_valueerror_and_deep_nesting(tmp_path: Path, caplog) -> None:
+    inp = _make_input(tmp_path, [_q("a", "Рамстор"), _q("b", "Илинденска 3")])
+    good = (inp / "gazetteer" / "gazetteer.jsonl").read_bytes()
+    first, rest = good.split(b"\n", 1)
+    junk = (
+        b'{"osm_id": "bad/1", "names": {"name": "\xff\xfe"}, "lat": 42.0, "lon": 21.4}\n'  # bad bytes
+        b'{"x": 1'
+        + b"0" * 5000
+        + b"}\n"  # int too large: ValueError mid-file
+        + b"[" * 100000
+        + b"]" * 100000
+        + b"\n"  # RecursionError
+    )
+    (inp / "gazetteer" / "gazetteer.jsonl").write_bytes(first + b"\n" + junk + rest)
+    report: dict[str, int] = {}
+    with caplog.at_level("INFO", logger="geoloc.predict"):
+        records = predict.load_gazetteer(inp / "gazetteer" / "gazetteer.jsonl", report)
+    # 4 good records + the invalid-UTF-8 line (replaced bytes, still a valid record)
+    assert len(records) == 5
+    assert report["dropped_invalid_json"] == 2 and report["lines"] == 7 and report["kept"] == 5
+    _, rows, _ = _run(inp, tmp_path / "out")
+    assert [r["osm_id"] for r in rows] == ["node/3", "node/2"]
+
+
+def test_gazetteer_numeric_string_coordinates(tmp_path: Path) -> None:
+    rows = [
+        {**GAZ[0], "lat": "42.00", "lon": " 21.40 "},
+        {**GAZ[1], "lat": "4.2e1", "lon": "21.44"},
+        {**GAZ[2], "lat": "nan", "lon": "21.42"},
+        {**GAZ[3], "lat": "1_0.0", "lon": "21.9"},
+        {**GAZ[0], "osm_id": "x/1", "lat": "", "lon": "21.4"},
+        {**GAZ[0], "osm_id": "x/2", "lat": "91", "lon": "21.4"},
+        {**GAZ[0], "osm_id": "x/3", "lat": "inf", "lon": "21.4"},
+    ]
+    inp = _make_input(tmp_path, [_q("a", "Партизански одреди 15")], gaz=rows)
+    recs = predict.load_gazetteer(inp / "gazetteer" / "gazetteer.jsonl")
+    assert [(r["osm_id"], r["lat"], r["lon"]) for r in recs] == [
+        ("node/1", 42.0, 21.4),
+        ("node/2", 42.0, 21.44),
+    ]
+    _, out, _ = _run(inp, tmp_path / "out")
+    assert (out[0]["osm_id"], out[0]["lat"], out[0]["lon"]) == ("node/1", 42.0, 21.4)
+
+
+def test_parse_coord_edge_cases() -> None:
+    from geoloc.geo import parse_coord
+
+    assert parse_coord("42.5", "21") == (42.5, 21.0)
+    assert parse_coord(42, 21.5) == (42.0, 21.5)
+    for bad in (
+        ("a", 1),
+        (True, 1),
+        (None, 1),
+        ("1e999", 1),
+        (float("nan"), 1),
+        ("0x10", 1),
+        ("-91", 1),
+        (1, "181"),
+    ):
+        assert parse_coord(*bad) is None
+
+
+def test_gazetteer_mostly_unusable_logs_error_and_continues(tmp_path: Path, caplog) -> None:
+    inp = _make_input(tmp_path, [_q("a", "Партизански одреди 15")], gaz=[GAZ[0]])
+    with open(inp / "gazetteer" / "gazetteer.jsonl", "a", encoding="utf-8", newline="\n") as fh:
+        fh.write("garbage\n[1]\n" + json.dumps({"lat": "x"}) + "\n")
+    with caplog.at_level("INFO", logger="geoloc.predict"):
+        stats, rows, _ = _run(inp, tmp_path / "out")
+    errs = [r for r in caplog.records if r.levelno == logging.ERROR and "FEWER THAN 50%" in r.getMessage()]
+    assert len(errs) == 1
+    assert "1 invalid JSON, 1 non-object, 1 bad lat/lon" in errs[0].getMessage()
+    assert stats.n_gazetteer == 1 and rows[0]["osm_id"] == "node/1"
+
+
+def test_gazetteer_healthy_logs_info_summary(tmp_path: Path, caplog) -> None:
+    inp = _make_input(tmp_path, [_q("a", "Рамстор")])
+    with caplog.at_level("INFO", logger="geoloc.predict"):
+        _run(inp, tmp_path / "out")
+    summ = [r for r in caplog.records if "non-empty lines" in r.getMessage()]
+    assert len(summ) == 1 and summ[0].levelno == logging.INFO
+    assert "4 non-empty lines, 4 records kept" in summ[0].getMessage()
+
+
+def _assert_all_fallback(rows: list[dict], ids: list, centre: tuple[float, float]) -> None:
+    assert [r["id"] for r in rows] == ids
+    assert all((r["lat"], r["lon"]) == centre for r in rows)
+    assert all("osm_id" not in r for r in rows)
+
+
+@pytest.mark.parametrize(
+    "exc", [MemoryError(), RecursionError("deep"), RuntimeError("boom"), ValueError("v")]
+)
+def test_run_level_crash_in_index_still_writes_full_fallback(
+    tmp_path: Path, monkeypatch, exc: BaseException, caplog
+) -> None:
+    class Boom:
+        def __init__(self, *_a, **_k) -> None:
+            raise exc
+
+    monkeypatch.setattr(predict, "Bm25Baseline", Boom)
+    lines = [_q("a", "Илинденска 3"), _q(7, "Рамстор"), "garbage", '{"id": "r", "text": "br', _q("a", "x")]
+    with caplog.at_level("ERROR", logger="geoloc.predict"):
+        stats, rows, _ = _run(_make_input(tmp_path, lines), tmp_path / "out")
+    _assert_all_fallback(rows, ["a", 7, "r"], GAZ_CENTRE)  # the gazetteer did load: real centre
+    assert stats.fatal_error.startswith(type(exc).__name__)
+    assert any("FATAL" in m for m in caplog.messages)
+
+
+def test_run_level_crash_in_gazetteer_loading_uses_constant_centre(tmp_path: Path, monkeypatch) -> None:
+    def boom(*_a, **_k):
+        raise RecursionError("deep")
+
+    monkeypatch.setattr(predict, "load_gazetteer", boom)
+    stats, rows, _ = _run(_make_input(tmp_path, [_q("a", "x"), _q("b", "y")]), tmp_path / "out")
+    _assert_all_fallback(rows, ["a", "b"], predict.FALLBACK_CONSTANT)
+    assert stats.fatal_error
+
+
+def test_run_level_crash_during_prediction_still_writes_fallback(tmp_path: Path, monkeypatch) -> None:
+    # build_predictions is also the fallback path, so fail only the first call
+    real = predict.build_predictions
+    calls = {"n": 0}
+
+    def once(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise MemoryError
+        return real(*a, **k)
+
+    monkeypatch.setattr(predict, "build_predictions", once)
+    stats, rows, _ = _run(_make_input(tmp_path, [_q("a", "Рамстор")]), tmp_path / "out")
+    _assert_all_fallback(rows, ["a"], GAZ_CENTRE)
+    assert stats.fatal_error.startswith("MemoryError")
+
+
+def test_queries_read_failure_midway_keeps_recovered_ids(tmp_path: Path, monkeypatch) -> None:
+    def partial(_path):
+        yield predict.QueryRow("a", "Рамстор")
+        yield predict.QueryRow("b", "Илинденска 3")
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(predict, "iter_queries", partial)
+    stats, rows, _ = _run(_make_input(tmp_path, [_q("zzz", "x")]), tmp_path / "out")
+    assert [r["id"] for r in rows] == ["a", "b"]
+    assert [r["osm_id"] for r in rows] == ["node/3", "node/2"]
+    assert stats.queries_error.startswith("OSError")
+
+
+def test_check_contract_repairs_instead_of_raising(caplog) -> None:
+    rows = [
+        {"id": "a", "lat": 42.0, "lon": 21.4, "osm_id": "n/1"},
+        {"id": "b", "lat": float("nan"), "lon": 21.4, "osm_id": "n/2"},
+        {"id": "c", "lat": 91.0, "lon": 21.4},
+        {"id": "d", "lat": None, "lon": None},
+        {"id": "e"},
+        {"id": "a", "lat": 42.1, "lon": 21.4},  # repeated id: dropped
+        {"id": 1, "lat": 42.0, "lon": 21.4},
+        {"id": "1", "lat": 42.0, "lon": 21.4},  # different JSON type: kept
+    ]
+    stats = predict.RunStats()
+    with caplog.at_level("ERROR", logger="geoloc.predict"):
+        out = predict.check_contract(rows, (42.0, 21.43), stats)
+    assert [r["id"] for r in out] == ["a", "b", "c", "d", "e", 1, "1"]
+    assert out[0] == rows[0]
+    assert [(r["lat"], r["lon"]) for r in out[1:5]] == [(42.0, 21.43)] * 4
+    assert "osm_id" not in out[1]
+    assert stats.n_contract_repairs == 5
+    assert len([m for m in caplog.messages if m.startswith("contract:")]) == 5
+    # an invalid centre falls back to the constant
+    assert predict.check_contract([{"id": "a", "lat": 500, "lon": 0}], (float("nan"), 0.0))[0]["lat"] == 42.0
+
+
+def test_candidates_out_top50_and_predictions_unchanged(tmp_path: Path) -> None:
+    lines = [_q("a", "Илинденска 3"), _q("b", ""), _q("c", "qqqq"), _q("a", "dup"), _q("d", "Рамстор Карпош")]
+    inp = _make_input(tmp_path, lines)
+    _, rows0, raw0 = _run(inp, tmp_path / "plain")
+    cand = tmp_path / "cand" / "c.jsonl"
+    predict.run(inp, tmp_path / "with", candidates_out=cand)
+    assert (tmp_path / "with" / "predictions.jsonl").read_bytes() == raw0
+    crow = [json.loads(x) for x in cand.read_text(encoding="utf-8").splitlines()]
+    assert [c["id"] for c in crow] == ["a", "b", "c", "d"]  # one per distinct id, same order as predictions
+    assert crow[1]["candidates"] == [] and crow[2]["candidates"] == []
+    assert crow[0]["candidates"][0] == {"osm_id": "node/2", "lat": 42.02, "lon": 21.44}
+    assert crow[3]["candidates"][0]["osm_id"] == "node/3"
+    # rank 1 of the candidate list is exactly the prediction
+    for r, c in zip(rows0, crow, strict=True):
+        if c["candidates"]:
+            assert (c["candidates"][0]["lat"], c["candidates"][0]["lon"]) == (r["lat"], r["lon"])
+    # the CLI flag
+    rc = predict.main(
+        [
+            "--input",
+            str(inp),
+            "--output",
+            str(tmp_path / "o3"),
+            "--candidates-out",
+            str(tmp_path / "c3.jsonl"),
+        ]
+    )
+    assert rc == 0 and (tmp_path / "c3.jsonl").is_file()
+
+
+def test_candidates_cap_at_k(tmp_path: Path) -> None:
+    gaz = [_rec(f"node/{i}", None, "Македонија", str(i), "Центар", 42.0 + i * 1e-4, 21.4) for i in range(80)]
+    inp = _make_input(tmp_path, [_q("a", "Македонија")], gaz=gaz)
+    cand = tmp_path / "c.jsonl"
+    predict.run(inp, tmp_path / "o", candidates_out=cand)
+    row = json.loads(cand.read_text(encoding="utf-8"))
+    assert len(row["candidates"]) == 50

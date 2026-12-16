@@ -18,3 +18,25 @@ Dev set and metric: `geoloc.evaluate` (official `s(d)` from `Predlog.md` §5).
 ```
 
 ---
+
+### 2026-12-16 P3 reference baseline (Predlog §4.1)
+- Commit: c8e3b48 (baseline code)   Mode: baseline   Config: BM25 k1=1.2 b=0.75 over concatenated record text; diacritic-free Latin; ul/bul/br removed; top-1
+- Data: gazetteer sha256 59713b90…; dev = data/queries/dev.jsonl (P2 generator, seed 20261216; 1,500 queries = 1,150 seen + 350 held-out Гази Баба)
+- Command: python -m geoloc.predict --input <dev_in> --output <dev_out> --mode baseline && python -m scripts.evaluate --pred <dev_out>/predictions.jsonl --key data/queries/dev_key.jsonl --group slice
+- Dev overall: **score=0.9170** (= reference b)  Acc@50=0.756  Acc@100=0.819  Acc@500=0.930  median d=0.0 m
+- Per K: K1=0.9751 (n=277) K2=0.8358 (339) K3=0.9846 (340) K4=0.6511 (50) K5=0.8928 (231) K6=0.9646 (231) K7=0.8005 (32)
+- Held-out municipality slice: 0.9089 (n=350); seen 0.9194 (n=1,150).   Handmade set: 0.9577 (n=40)
+- Candidate recall@k: not measured for the baseline (P4).
+- Runtime: index 0.48 s, 0.16 ms/query (1,500 queries in 0.89 s total, local)
+- Notes: K1/K3/K6 are near ceiling on our generator, so the generator is probably easier than the organisers' test (especially the
+  hand-collected real subset). Headroom: K4 (old names not used well by plain BM25), K5 (Acc@50 only 0.17: lands near the landmark,
+  not the target), K2 typos, K7. Every later component must beat b=0.9170 overall with no K-type worse.
+- Data hashes: dev.jsonl sha256 3a554c83…, dev_key.jsonl sha256 b89287f3…; the P2 generator that produced them is committed with P2.
+- Reviewer notes (P3 gate):
+  - (I7) This baseline is somewhat stronger than §4.1's prose. It indexes all `names.*`, `old_name` and `name:sq`
+    included (K4 +0.23, K7 +0.07 vs indexing `name` only), and it collapses the official digraphs zh/sh/ch/kj/gj/dzh
+    (K3 +0.05). We keep it as the reference: a stronger b is the conservative choice.
+  - (I8) 9.6% of dev queries are exact top-1 ties broken by gazetteer row order. Shuffling the gazetteer gives overall
+    0.9149–0.9181 and K4 0.577–0.655.
+  - **Gate rule from here on:** "no K worse than baseline" is applied with a tolerance. K1/K2/K3/K5/K6 (n ≥ 230) must
+    not drop by more than 0.01. K4 (n=50) and K7 (n=32) are judged by bootstrap CI and not as hard gates.

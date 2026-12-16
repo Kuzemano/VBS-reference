@@ -32,30 +32,60 @@ GAZETTEER_KEYS: tuple[str, ...] = (
 GAZETTEER_KINDS: frozenset[str] = frozenset({"address", "poi", "street", "place"})
 
 
-def iter_jsonl(path: str | Path, *, strict: bool = False) -> Iterator[dict[str, Any]]:
+def clean_line(raw: str) -> str:
+    """Strip whitespace (incl. NBSP, form feed) and any U+FEFF byte-order marks from both ends of a line."""
+    while True:
+        out = raw.strip().strip("\ufeff")
+        if out == raw:
+            return out
+        raw = out
+
+
+_LOG_FIRST_N = 5  # per-reason warnings logged individually; the rest are only counted
+
+
+def iter_jsonl(
+    path: str | Path, *, strict: bool = False, stats: dict[str, int] | None = None
+) -> Iterator[dict[str, Any]]:
     """Yield one dict per non-empty line of a UTF-8 JSONL file.
 
-    With ``strict=False`` (default) malformed lines and non-object values are logged and skipped,
-    so one bad line can never break a whole run. With ``strict=True`` they raise ``ValueError``.
-    A UTF-8 BOM at the start of the file is tolerated.
+    With ``strict=False`` (default) malformed lines, non-object values, undecodable bytes (replaced by
+    U+FFFD) and absurdly deep or large JSON (``RecursionError``/``ValueError``) are logged and skipped, so
+    one bad line can never break a whole run. With ``strict=True`` bad JSON, non-objects and bad bytes
+    raise ``ValueError``.
+    Lines end at ``\\n``, ``\\r\\n`` or ``\\r``. A UTF-8 BOM at the start of the file, and a U+FEFF or
+    whitespace at the edges of any line, are tolerated.
+
+    If ``stats`` is given it is updated with the counters ``lines`` (non-empty), ``blank``, ``invalid_json``,
+    ``non_object`` and ``yielded``.
     """
-    with open(path, encoding="utf-8-sig") as fh:
+    st = stats if stats is not None else {}
+    for k in ("lines", "blank", "invalid_json", "non_object", "yielded"):
+        st.setdefault(k, 0)
+    with open(path, encoding="utf-8-sig", errors="strict" if strict else "replace") as fh:
         for lineno, raw in enumerate(fh, start=1):
-            line = raw.strip()
+            line = clean_line(raw)
             if not line:
+                st["blank"] += 1
                 continue
+            st["lines"] += 1
             try:
                 obj = json.loads(line)
-            except json.JSONDecodeError as exc:
+            except (ValueError, RecursionError) as exc:  # JSONDecodeError is a ValueError
                 if strict:
-                    raise ValueError(f"{path}:{lineno}: invalid JSON: {exc}") from exc
-                log.warning("%s:%d: skipping invalid JSON line", path, lineno)
+                    raise ValueError(f"{path}:{lineno}: invalid JSON: {type(exc).__name__}: {exc}") from exc
+                st["invalid_json"] += 1
+                if st["invalid_json"] <= _LOG_FIRST_N:
+                    log.warning("%s:%d: skipping invalid JSON line (%s)", path, lineno, type(exc).__name__)
                 continue
             if not isinstance(obj, dict):
                 if strict:
                     raise ValueError(f"{path}:{lineno}: expected a JSON object, got {type(obj).__name__}")
-                log.warning("%s:%d: skipping non-object JSON line", path, lineno)
+                st["non_object"] += 1
+                if st["non_object"] <= _LOG_FIRST_N:
+                    log.warning("%s:%d: skipping non-object JSON line", path, lineno)
                 continue
+            st["yielded"] += 1
             yield obj
 
 

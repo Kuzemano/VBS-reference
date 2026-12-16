@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import numbers
+import re
 
 # Mean Earth radius in metres (IUGG R1 rounded). Predlog.md §5 says "Haversine, in metres" without a radius;
 # 6,371,000 m is the conventional value. Using 6,371,008.8 m instead would change distances by ~1.4 ppm,
@@ -45,3 +46,32 @@ def is_valid_coord(lat: object, lon: object) -> bool:
     if flat is None or flon is None:
         return False
     return -90.0 <= flat <= 90.0 and -180.0 <= flon <= 180.0
+
+
+_NUMERIC_STR = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def parse_coord(lat: object, lon: object) -> tuple[float, float] | None:
+    """Lenient input parsing: like :func:`is_valid_coord` but also accepts finite numeric strings ("42.0").
+
+    Returns ``(lat, lon)`` as floats, or ``None`` if either value is not a finite number or numeric string
+    in range. Used for *reading* gazetteer rows only; output and answer-key coordinates stay strict.
+    """
+    vals: list[float] = []
+    for v in (lat, lon):
+        if isinstance(v, str):
+            t = v.strip()
+            if not _NUMERIC_STR.fullmatch(t):
+                return None
+            try:
+                f = float(t)
+            except ValueError:
+                return None
+            v = f if math.isfinite(f) else None
+        f2 = as_finite_float(v)
+        if f2 is None:
+            return None
+        vals.append(f2)
+    if not is_valid_coord(vals[0], vals[1]):
+        return None
+    return vals[0], vals[1]

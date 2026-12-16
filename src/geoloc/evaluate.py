@@ -195,8 +195,10 @@ def _fmt_d(d: float) -> str:
     return "inf" if math.isinf(d) else f"{d:.1f}"
 
 
-def format_markdown(result: EvalResult, title: str = "Evaluation") -> str:
-    """Render an EvalResult as a markdown table (overall, per K, per group)."""
+def format_markdown(
+    result: EvalResult, title: str = "Evaluation", groups: Iterable[str] | None = None
+) -> str:
+    """Render an EvalResult as a markdown table (overall, per K, per group; ``groups`` filters the groups)."""
     acc_cols = " | ".join(f"Acc@{t}" for t in ACC_THRESHOLDS_M)
     sep = "|---" * (4 + len(ACC_THRESHOLDS_M)) + "|"
     head = f"| slice | n | score | {acc_cols} | median d (m) |\n{sep}"
@@ -207,11 +209,191 @@ def format_markdown(result: EvalResult, title: str = "Evaluation") -> str:
 
     lines = [f"### {title}", "", head, row("**overall**", result.overall)]
     lines += [row(k, s) for k, s in result.by_ktype.items()]
-    for g, groups in result.by_group.items():
-        lines += [row(f"{g}={k}", s) for k, s in groups.items()]
+    show = set(result.by_group) if groups is None else set(groups)
+    for g, buckets in result.by_group.items():
+        if g in show:
+            lines += [row(f"{g}={k}", s) for k, s in buckets.items()]
     lines += [
         "",
         f"missing={result.n_missing} invalid={result.n_invalid} duplicate={result.n_duplicate} "
         f"extra={result.n_extra} id_type_mismatch={result.n_id_type_mismatch}",
+    ]
+    return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------------------------
+# Candidate recall@k (retrieval quality, independent of the final pick)
+# ----------------------------------------------------------------------------------------------
+RECALL_KS: tuple[int, ...] = (1, 10, 50)
+RECALL_HIT_RADIUS_M: float = 50.0  # a candidate this close to the target counts as a hit (full-credit radius)
+
+
+def candidate_hit_rank(
+    target: dict[str, Any], candidates: Iterable[dict[str, Any]], radius_m: float = RECALL_HIT_RADIUS_M
+) -> int | None:
+    """1-based rank of the first candidate that is the target object or lies within ``radius_m`` of it.
+
+    A candidate is a hit if its ``osm_id`` equals the target's ``osm_id`` (when the target has one), or if
+    both have valid coordinates and the Haversine distance is ``<= radius_m``. ``None`` if no candidate hits.
+    """
+    t_osm = target.get("osm_id")
+    t_ok = is_valid_coord(target.get("lat"), target.get("lon"))
+    for rank, c in enumerate(candidates, start=1):
+        if not isinstance(c, dict):
+            continue
+        if isinstance(t_osm, str) and t_osm and c.get("osm_id") == t_osm:
+            return rank
+        if (
+            t_ok
+            and is_valid_coord(c.get("lat"), c.get("lon"))
+            and haversine_m(float(target["lat"]), float(target["lon"]), float(c["lat"]), float(c["lon"]))
+            <= radius_m
+        ):
+            return rank
+    return None
+
+
+@dataclass
+class RecallSlice:
+    n: int
+    recall: dict[int, float]
+
+
+@dataclass
+class RecallResult:
+    overall: RecallSlice
+    by_ktype: dict[str, RecallSlice]
+    by_group: dict[str, dict[str, RecallSlice]] = field(default_factory=dict)
+    n_no_candidates: int = 0  # key ids with no candidates line (counted as misses)
+    ranks: list[int | None] = field(default_factory=list)  # per key row, key order
+
+
+def _recall_slice(ranks: list[int | None], ks: tuple[int, ...]) -> RecallSlice:
+    n = len(ranks)
+    if n == 0:
+        return RecallSlice(0, {k: 0.0 for k in ks})
+    return RecallSlice(n, {k: sum(1 for r in ranks if r is not None and r <= k) / n for k in ks})
+
+
+def compute_recall(
+    candidates: Iterable[dict[str, Any]],
+    key: Iterable[dict[str, Any]],
+    *,
+    ks: tuple[int, ...] = RECALL_KS,
+    group_fields: tuple[str, ...] = (),
+) -> RecallResult:
+    """Recall@k over the answer key; ``candidates`` rows: ``{"id", "candidates": [{osm_id, lat, lon}, ..]}``.
+
+    Candidate order is the rank. Key ids with no candidates line count as misses (``n_no_candidates``);
+    only the first candidates line per id is used. Ids match on their exact JSON value, like :func:`evaluate`.
+    """
+    cand_by_id: dict[str, list[dict[str, Any]]] = {}
+    for c in candidates:
+        if isinstance(c, dict) and "id" in c and isinstance(c.get("candidates"), list):
+            cand_by_id.setdefault(_id_key(c["id"]), c["candidates"])
+    key_rows = list(key)
+    ranks: list[int | None] = []
+    n_missing = 0
+    for r in key_rows:
+        cs = cand_by_id.get(_id_key(r["id"]))
+        if cs is None:
+            n_missing += 1
+            ranks.append(None)
+        else:
+            ranks.append(candidate_hit_rank(r, cs))
+    by_k: dict[str, list[int | None]] = defaultdict(list)
+    for r, rk in zip(key_rows, ranks, strict=True):
+        if r.get("ktype") is not None:
+            by_k[str(r["ktype"])].append(rk)
+    by_group: dict[str, dict[str, RecallSlice]] = {}
+    for g in group_fields:
+        buckets: dict[str, list[int | None]] = defaultdict(list)
+        for r, rk in zip(key_rows, ranks, strict=True):
+            buckets[str(r.get(g))].append(rk)
+        by_group[g] = {k: _recall_slice(buckets[k], ks) for k in sorted(buckets)}
+    return RecallResult(
+        overall=_recall_slice(ranks, ks),
+        by_ktype={k: _recall_slice(by_k[k], ks) for k in sorted(by_k)},
+        by_group=by_group,
+        n_no_candidates=n_missing,
+        ranks=ranks,
+    )
+
+
+def format_recall_markdown(
+    result: RecallResult, title: str = "Candidate recall", groups: Iterable[str] | None = None
+) -> str:
+    """Markdown table of recall@k (overall, per K, per group; ``groups`` filters which groups are shown)."""
+    ks = tuple(result.overall.recall)
+    head = "| slice | n | " + " | ".join(f"R@{k}" for k in ks) + " |\n" + "|---" * (2 + len(ks)) + "|"
+
+    def row(name: str, s: RecallSlice) -> str:
+        return f"| {name} | {s.n} | " + " | ".join(f"{s.recall[k]:.4f}" for k in ks) + " |"
+
+    show = set(result.by_group) if groups is None else set(groups)
+    lines = [f"### {title}", "", head, row("**overall**", result.overall)]
+    lines += [row(k, s) for k, s in result.by_ktype.items()]
+    for g, buckets in result.by_group.items():
+        if g in show:
+            lines += [row(f"{g}={k}", s) for k, s in buckets.items()]
+    lines += ["", f"key ids without a candidates line: {result.n_no_candidates}"]
+    return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------------------------
+# EXPERIMENTS.md entry (template in experiments/EXPERIMENTS.md)
+# ----------------------------------------------------------------------------------------------
+def format_experiment_entry(
+    result: EvalResult,
+    *,
+    name: str,
+    commit: str,
+    config: str,
+    date: str,
+    key_sha256: str,
+    pred_sha256: str,
+    mode: str = "baseline",
+    command: str = "",
+    recall: RecallResult | None = None,
+    runtime_s: float | None = None,
+    n_queries: int | None = None,
+    notes: str = "",
+) -> str:
+    """Markdown entry in the EXPERIMENTS.md template format (starts and ends with a blank line)."""
+    o = result.overall
+    per_k = " ".join(f"{k}={s.score:.4f} (n={s.n})" for k, s in result.by_ktype.items()) or "n/a"
+    sl = result.by_group.get("slice")
+    slice_txt = "; ".join(f"{k}={s.score:.4f} (n={s.n})" for k, s in sl.items()) if sl else "n/a"
+    if recall is not None:
+        rec_txt = " / ".join(f"{recall.overall.recall[k]:.4f}" for k in recall.overall.recall)
+        ks_txt = "/".join(str(k) for k in recall.overall.recall)
+        rec_line = f"- Candidate recall@{ks_txt}: {rec_txt} (n={recall.overall.n})"
+        per = " ".join(
+            f"{k}=" + "/".join(f"{s.recall[q]:.3f}" for q in s.recall) for k, s in recall.by_ktype.items()
+        )
+        if per:
+            rec_line += f"; per K: {per}"
+    else:
+        rec_line = "- Candidate recall@1/10/50: not measured"
+    n = n_queries if n_queries is not None else o.n
+    if runtime_s is not None:
+        rt = f"{runtime_s:.2f} s total, {1000.0 * runtime_s / max(1, n):.3f} ms/query (n={n})"
+    else:
+        rt = "not measured"
+    lines = [
+        "",
+        f"### {date} {name}",
+        f"- Commit: {commit}   Mode: {mode}   Config: {config}",
+        f"- Command: {command or 'n/a'}",
+        f"- Files: key sha256 {key_sha256}; predictions sha256 {pred_sha256}",
+        f"- Dev overall: score={o.score:.4f}  Acc@50={o.acc[50]:.3f}  Acc@100={o.acc[100]:.3f}  "
+        f"Acc@500={o.acc[500]:.3f}  median d={_fmt_d(o.median_d)} m  (n={o.n}; missing={result.n_missing} "
+        f"invalid={result.n_invalid} duplicate={result.n_duplicate})",
+        f"- Per K: {per_k}",
+        f"- Held-out municipality slice: {slice_txt}   Handmade set: n/a",
+        rec_line,
+        f"- Runtime: {rt}",
+        f"- Notes / decision: {notes or 'TODO'}",
+        "",
     ]
     return "\n".join(lines)

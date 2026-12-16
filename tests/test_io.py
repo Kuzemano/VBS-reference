@@ -119,3 +119,58 @@ def test_evaluate_cli_malformed_prediction_lines_count_as_missing(tmp_path, caps
     assert evaluate_cli.main(["--pred", str(pred), "--key", str(key)]) == 0
     out = capsys.readouterr().out
     assert "| **overall** | 2 | 0.5000 |" in out and "missing=1" in out
+
+
+# ---------------------------------------------------------------- P3 review fixes: robust reading
+def test_iter_jsonl_survives_bad_bytes_huge_ints_and_deep_nesting(tmp_path, caplog) -> None:
+    p = tmp_path / "bad.jsonl"
+    p.write_bytes(
+        b'{"id": "a"}\n'
+        b'{"id": "b\xff\xfe"}\n'  # invalid UTF-8: replaced, line still parsed
+        b'{"id": 1'
+        + b"0" * 5000
+        + b"}\n"  # ValueError from the int digit limit
+        + b"[" * 100000
+        + b"]" * 100000
+        + b"\n"  # RecursionError
+        b'{"id": "z"}\n'
+    )
+    st: dict[str, int] = {}
+    with caplog.at_level("WARNING"):
+        rows = list(iter_jsonl(p, stats=st))
+    assert [r["id"] for r in rows] == ["a", "b��", "z"]
+    assert st["lines"] == 5 and st["invalid_json"] == 2 and st["yielded"] == 3 and st["non_object"] == 0
+    assert any("RecursionError" in m for m in caplog.messages)
+
+
+def test_iter_jsonl_strict_still_raises_valueerror(tmp_path) -> None:
+    deep = tmp_path / "deep.jsonl"
+    deep.write_text("[" * 100000 + "]" * 100000 + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=":1:"):
+        read_jsonl(deep, strict=True)
+    huge = tmp_path / "huge.jsonl"
+    huge.write_text('{"x": 1' + "0" * 5000 + "}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=":1:"):
+        read_jsonl(huge, strict=True)
+    badbytes = tmp_path / "bytes.jsonl"
+    badbytes.write_bytes(b'{"id": "\xff"}\n')
+    with pytest.raises(ValueError):  # UnicodeDecodeError is a ValueError
+        read_jsonl(badbytes, strict=True)
+
+
+def test_iter_jsonl_line_endings_bom_and_whitespace(tmp_path) -> None:
+    sep = chr(0x2028)  # not a line break for file iteration: must stay inside the JSON string
+    p = tmp_path / "mixed.jsonl"
+    raw = (
+        b'\xef\xbb\xbf{"id": 1}\r{"id": 2}\r\n\xef\xbb\xbf{"id": 3}\n'
+        b'\xc2\xa0{"id": 4}\xc2\xa0\n\x0c{"id": 5}\n' + f'{{"id": "a{sep}b"}}\n'.encode()
+    )
+    p.write_bytes(raw)
+    assert [r["id"] for r in iter_jsonl(p)] == [1, 2, 3, 4, 5, f"a{sep}b"]
+
+
+def test_clean_line() -> None:
+    from geoloc.io import clean_line
+
+    assert clean_line(' ﻿ \t{"a": 1} ﻿ \r\n') == '{"a": 1}'
+    assert clean_line("﻿﻿") == ""

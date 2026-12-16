@@ -11,7 +11,9 @@ Output contract (enforced in :func:`build_predictions`, not merely hoped for):
 * the id is echoed verbatim, with the same JSON type (a string stays a string, an integer an integer);
 * ``lat``/``lon`` are finite, in range, and traceable to a gazetteer record or the documented fallback;
 * malformed input lines are skipped with a warning, but when an id can still be recovered from the broken
-  text the id is emitted with the fallback location;
+  text the id is emitted with the fallback location (a fully parsed later row with the same id replaces it);
+* no failure whatsoever (gazetteer, index, prediction, even MemoryError) may leave the output empty: the last
+  resort is the fallback location for every query id that could be read;
 * a missing or empty text, a query that matches nothing, and any per-query exception all receive the
   fallback location: the Skopje centre (median lat/lon of the gazetteer's address and poi records),
   or the constant (42.0, 21.43) when the gazetteer is empty or unreadable.
@@ -22,19 +24,18 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import math
 import os
 import re
 import statistics
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from geoloc.geo import as_finite_float, is_valid_coord
-from geoloc.io import iter_jsonl, write_jsonl
+from geoloc.geo import as_finite_float, is_valid_coord, parse_coord
+from geoloc.io import clean_line, iter_jsonl, write_jsonl
 from geoloc.retrieval.bm25 import Bm25Baseline
 
 log = logging.getLogger("geoloc.predict")
@@ -48,36 +49,71 @@ PREDICTIONS_NAME = "predictions.jsonl"
 # Used only if the gazetteer has no usable address/poi records. Central Skopje.
 FALLBACK_CONSTANT: tuple[float, float] = (42.0, 21.43)
 CENTRE_KINDS = frozenset({"address", "poi"})
+CANDIDATES_K = 50
 
 # Gazetteer fields kept in memory (everything else, e.g. "tags" and "members", is dropped on load).
 _KEEP_FIELDS = ("osm_id", "kind", "names", "street", "housenumber", "settlement", "municipality")
-_ID_IN_BROKEN_LINE = re.compile(r'"id"\s*:\s*("(?:[^"\\\n]|\\.)*"|-?\d+)')
+# Id of a line that is not valid JSON: a complete JSON string or a number in the full JSON number grammar
+# (not followed by anything that would make it a different token, e.g. "007" or "1.5x").
+_ID_IN_BROKEN_LINE = re.compile(
+    r'"id"\s*:\s*("(?:[^"\\\n]|\\.)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.+-]))'
+)
 
 
 # ----------------------------------------------------------------------------------------------
 # Gazetteer
 # ----------------------------------------------------------------------------------------------
-def load_gazetteer(path: Path) -> list[dict[str, Any]]:
-    """Read gazetteer records, skipping rows with missing/invalid lat/lon. Never raises on bad content.
+USABLE_FRACTION_ERROR = 0.5  # log at ERROR level if fewer than this share of non-empty lines is usable
 
-    Returns slim dicts (schema fields plus float ``lat``/``lon``) in file order. An unreadable or
-    missing file yields an empty list (the caller then uses the constant fallback).
+
+def load_gazetteer(path: Path, report: dict[str, int] | None = None) -> list[dict[str, Any]]:
+    """Read gazetteer records, skipping unusable rows. Never raises on bad content.
+
+    Returns slim dicts (schema fields plus float ``lat``/``lon``) in file order. ``lat``/``lon`` may be
+    numbers or finite numeric strings. An unreadable or missing file yields what was read so far (possibly
+    nothing; the caller then uses the constant fallback). A summary (lines read, records kept, rows dropped
+    by reason) is always logged, at ERROR level when fewer than half of the non-empty lines are usable.
+    If ``report`` is given it receives the counters.
     """
     records: list[dict[str, Any]] = []
-    skipped = 0
+    st: dict[str, int] = {}
+    bad_coord = 0
+    read_error = ""
     try:
-        for row in iter_jsonl(path):
-            if not is_valid_coord(row.get("lat"), row.get("lon")):
-                skipped += 1
+        for row in iter_jsonl(path, stats=st):
+            coord = parse_coord(row.get("lat"), row.get("lon"))
+            if coord is None:
+                bad_coord += 1
                 continue
             rec = {k: row.get(k) for k in _KEEP_FIELDS}
-            rec["lat"] = float(row["lat"])
-            rec["lon"] = float(row["lon"])
+            rec["lat"], rec["lon"] = coord
             records.append(rec)
-    except (OSError, UnicodeError, ValueError) as exc:
-        log.error("cannot read gazetteer %s: %s (using what was read: %d records)", path, exc, len(records))
-    if skipped:
-        log.warning("gazetteer: skipped %d rows with missing or invalid lat/lon", skipped)
+    except Exception as exc:  # noqa: BLE001 - incl. OSError, MemoryError, RecursionError: keep what we have
+        read_error = f"{type(exc).__name__}: {exc}"
+        log.error("cannot (fully) read gazetteer %s: %s (using what was read)", path, read_error)
+    non_empty = st.get("lines", 0)
+    kept = len(records)
+    counters = {
+        "lines": non_empty,
+        "blank": st.get("blank", 0),
+        "kept": kept,
+        "dropped_invalid_json": st.get("invalid_json", 0),
+        "dropped_non_object": st.get("non_object", 0),
+        "dropped_bad_coord": bad_coord,
+    }
+    if report is not None:
+        report.update(counters)
+    summary = (
+        f"gazetteer {path}: {non_empty} non-empty lines, {kept} records kept; dropped: "
+        f"{counters['dropped_invalid_json']} invalid JSON, {counters['dropped_non_object']} non-object, "
+        f"{bad_coord} bad lat/lon" + (f"; READ ERROR {read_error}" if read_error else "")
+    )
+    if non_empty == 0 or kept < USABLE_FRACTION_ERROR * non_empty:
+        log.error("%s -- FEWER THAN 50%% OF LINES USABLE, continuing with what loaded", summary)
+    elif non_empty > kept or read_error:
+        log.warning(summary)
+    else:
+        log.info(summary)
     return records
 
 
@@ -97,10 +133,14 @@ def city_centre(records: Iterable[dict[str, Any]]) -> tuple[float, float]:
 # ----------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class QueryRow:
-    """One accepted input query. ``text`` is ``None`` when it was missing or not a string."""
+    """One accepted input query. ``text`` is ``None`` when it was missing or not a string.
+
+    ``recovered`` marks a row whose line was not valid JSON and only its id could be salvaged.
+    """
 
     id: Any
     text: str | None
+    recovered: bool = False
 
 
 def _valid_id(val: object) -> bool:
@@ -112,17 +152,18 @@ def _valid_id(val: object) -> bool:
 
 def parse_query_line(line: str) -> QueryRow | None:
     """Parse one JSONL line. ``None`` means "no id could be recovered, skip the line"."""
+    line = clean_line(line)
     try:
         obj = json.loads(line)
-    except (json.JSONDecodeError, RecursionError, ValueError):
+    except (ValueError, RecursionError):  # JSONDecodeError is a ValueError
         m = _ID_IN_BROKEN_LINE.search(line)
         if m:
             try:
                 qid = json.loads(m.group(1))
-            except ValueError:
+            except (ValueError, RecursionError):
                 return None
             if _valid_id(qid):
-                return QueryRow(qid, None)
+                return QueryRow(qid, None, recovered=True)
         return None
     if not isinstance(obj, dict) or "id" not in obj or not _valid_id(obj["id"]):
         return None
@@ -130,21 +171,43 @@ def parse_query_line(line: str) -> QueryRow | None:
     return QueryRow(obj["id"], text if isinstance(text, str) else None)
 
 
+def _open_query_file(path: Path):
+    """Text stream over the queries: universal newlines (``\\n``, ``\\r\\n``, ``\\r``), bad bytes replaced."""
+    with open(path, "rb") as fh:
+        head = fh.read(4)
+    # A UTF-16/32 file (BOM) is decoded properly instead of becoming unreadable junk.
+    if head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        enc = "utf-32"
+    elif head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        enc = "utf-16"
+    else:
+        enc = "utf-8-sig"
+    # newline=None: "\r\n" and a lone "\r" both end a line. JSON strings cannot hold a raw CR or LF, so this
+    # is safe; U+2028/U+0085 are NOT line breaks for file iteration, so they stay inside strings.
+    return open(path, encoding=enc, errors="replace", newline=None)
+
+
+def iter_queries(path: Path) -> Iterator[QueryRow]:
+    """Yield queries in file order (duplicates and all). Raises ``OSError`` if the file is unreadable."""
+    with _open_query_file(path) as fh:
+        for lineno, raw in enumerate(fh, start=1):
+            line = clean_line(raw)  # strips NBSP, form feed and a stray U+FEFF too
+            if not line:
+                continue
+            try:
+                row = parse_query_line(line)
+            except Exception as exc:  # noqa: BLE001 - a bad line must never stop the reading
+                log.warning("%s:%d: %s while parsing a line, skipping it", path, lineno, type(exc).__name__)
+                continue
+            if row is None:
+                log.warning("%s:%d: skipping malformed line (no recoverable id): %.80r", path, lineno, line)
+                continue
+            yield row
+
+
 def read_queries(path: Path) -> list[QueryRow]:
-    """Read queries in file order (duplicates and all). Raises ``OSError`` if the file is unreadable."""
-    raw = path.read_bytes().decode("utf-8-sig", errors="replace")
-    rows: list[QueryRow] = []
-    # Split on "\n" only: str.splitlines() would also split on U+2028/U+0085 inside JSON strings.
-    for lineno, line in enumerate(raw.split("\n"), start=1):
-        line = line.strip(" \t\r")
-        if not line:
-            continue
-        row = parse_query_line(line)
-        if row is None:
-            log.warning("%s:%d: skipping malformed line (no recoverable id): %.80r", path, lineno, line)
-            continue
-        rows.append(row)
-    return rows
+    """All queries of the file as a list. Raises ``OSError`` if the file is unreadable."""
+    return list(iter_queries(path))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -158,11 +221,14 @@ class RunStats:
     n_fallback_empty: int = 0
     n_fallback_nomatch: int = 0
     n_fallback_error: int = 0
+    n_contract_repairs: int = 0
     n_gazetteer: int = 0
     index_seconds: float = 0.0
     predict_seconds: float = 0.0
     total_seconds: float = 0.0
     centre: tuple[float, float] = field(default=FALLBACK_CONSTANT)
+    fatal_error: str = ""  # non-empty if the last-resort guard fired (output is then all fallback rows)
+    queries_error: str = ""  # non-empty if reading the queries failed (output has the ids read before)
 
 
 def _row(qid: Any, lat: float, lon: float, osm_id: Any = None) -> dict[str, Any]:
@@ -170,6 +236,36 @@ def _row(qid: Any, lat: float, lon: float, osm_id: Any = None) -> dict[str, Any]
     if isinstance(osm_id, str) and osm_id:
         row["osm_id"] = osm_id
     return row
+
+
+def _id_key(qid: Any) -> tuple[str, str]:
+    return (type(qid).__name__, json.dumps(qid, ensure_ascii=False))
+
+
+def dedupe_queries(queries: Iterable[QueryRow], stats: RunStats | None = None) -> list[QueryRow]:
+    """One query per distinct id (first occurrence position and priority), in input order.
+
+    The first fully parsed row wins over later duplicates; a fully parsed row replaces an earlier
+    recovered-only row (broken line, id salvaged) with the same id.
+    """
+    stats = stats if stats is not None else RunStats()
+    uniq: list[QueryRow] = []
+    pos: dict[tuple[str, str], int] = {}
+    for q in queries:
+        stats.n_input_lines += 1
+        key = _id_key(q.id)
+        i = pos.get(key)
+        if i is None:
+            pos[key] = len(uniq)
+            uniq.append(q)
+            continue
+        stats.n_duplicates += 1
+        if uniq[i].recovered and not q.recovered:
+            log.warning("duplicate id %r: a fully parsed row replaces the earlier broken line", q.id)
+            uniq[i] = q
+        else:
+            log.warning("duplicate id %r: keeping the first occurrence only", q.id)
+    return uniq
 
 
 def build_predictions(
@@ -188,15 +284,7 @@ def build_predictions(
     if not is_valid_coord(*centre):
         centre = FALLBACK_CONSTANT
     out: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for q in queries:
-        stats.n_input_lines += 1
-        key = (type(q.id).__name__, json.dumps(q.id, ensure_ascii=False))
-        if key in seen:
-            stats.n_duplicates += 1
-            log.warning("duplicate id %r: keeping the first occurrence only", q.id)
-            continue
-        seen.add(key)
+    for q in dedupe_queries(queries, stats):
         if q.text is None or not q.text.strip():
             stats.n_fallback_empty += 1
             out.append(_row(q.id, *centre))
@@ -217,25 +305,65 @@ def build_predictions(
     return out
 
 
-def check_contract(rows: list[dict[str, Any]]) -> None:
-    """Assert the invariants of the output rows (ids unique, finite in-range coordinates)."""
-    ids = {(type(r["id"]).__name__, json.dumps(r["id"], ensure_ascii=False)) for r in rows}
-    if len(ids) != len(rows):
-        raise AssertionError("duplicate ids in output")
+def check_contract(
+    rows: list[dict[str, Any]],
+    centre: tuple[float, float] = FALLBACK_CONSTANT,
+    stats: RunStats | None = None,
+) -> list[dict[str, Any]]:
+    """Return the rows with the output invariants enforced; never raises.
+
+    A row with invalid coordinates (or a missing lat/lon) gets ``centre`` (the constant if ``centre`` is
+    itself invalid) and loses its ``osm_id``; a later row repeating an id is dropped. Every repair is logged.
+    """
+    if not is_valid_coord(*centre):
+        centre = FALLBACK_CONSTANT
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
     for r in rows:
-        if not is_valid_coord(r["lat"], r["lon"]) or not all(math.isfinite(r[k]) for k in ("lat", "lon")):
-            raise AssertionError(f"invalid coordinates for id {r['id']!r}")
+        key = _id_key(r["id"])
+        if key in seen:
+            log.error("contract: dropping a repeated output row for id %r", r["id"])
+            if stats is not None:
+                stats.n_contract_repairs += 1
+            continue
+        seen.add(key)
+        if not is_valid_coord(r.get("lat"), r.get("lon")):
+            log.error(
+                "contract: invalid coordinates (%r, %r) for id %r; replaced by the fallback centre",
+                r.get("lat"),
+                r.get("lon"),
+                r["id"],
+            )
+            if stats is not None:
+                stats.n_contract_repairs += 1
+            r = _row(r["id"], *centre)
+        out.append(r)
+    return out
 
 
-def run(input_dir: Path, output_dir: Path, mode: str = "baseline") -> RunStats:
-    """Full pipeline. Always writes ``<output_dir>/predictions.jsonl`` (possibly empty)."""
-    t0 = time.perf_counter()
-    stats = RunStats()
-    if mode != "baseline":
-        log.warning("mode %r is not implemented yet: using the BM25 baseline", mode)
+def _candidate_rows(
+    model: Bm25Baseline, queries: list[QueryRow], k: int = CANDIDATES_K
+) -> list[dict[str, Any]]:
+    """Top-``k`` baseline candidates per (deduplicated) query, for recall@k measurement."""
+    rows: list[dict[str, Any]] = []
+    for q in queries:
+        cands: list[dict[str, Any]] = []
+        if q.text and q.text.strip():
+            try:
+                for idx, _score in model.search(q.text, k):
+                    rec = model.records[idx]
+                    cands.append({"osm_id": rec.get("osm_id"), "lat": rec["lat"], "lon": rec["lon"]})
+            except Exception as exc:  # noqa: BLE001
+                log.warning("candidates for id %r failed: %s", q.id, type(exc).__name__)
+        rows.append({"id": q.id, "candidates": cands})
+    return rows
 
-    gaz_path = input_dir / GAZETTEER_REL
-    records = load_gazetteer(gaz_path)
+
+def _predict_all(
+    input_dir: Path, queries: list[QueryRow], stats: RunStats, candidates_out: Path | None
+) -> list[dict[str, Any]]:
+    """Gazetteer -> index -> predictions. May raise; :func:`run` guards it."""
+    records = load_gazetteer(input_dir / GAZETTEER_REL)
     stats.n_gazetteer = len(records)
     stats.centre = city_centre(records)
     log.info("gazetteer: %d usable records; fallback centre %.6f, %.6f", len(records), *stats.centre)
@@ -245,29 +373,67 @@ def run(input_dir: Path, output_dir: Path, mode: str = "baseline") -> RunStats:
     stats.index_seconds = time.perf_counter() - t1
     log.info("indexed %d records, %d terms in %.2f s", len(records), model.index.n_terms, stats.index_seconds)
 
-    queries_path = input_dir / QUERIES_NAME
-    try:
-        queries = read_queries(queries_path)
-    except OSError as exc:
-        log.error("cannot read %s: %s; writing an empty predictions file", queries_path, exc)
-        queries = []
-
     t2 = time.perf_counter()
     rows = build_predictions(queries, model.predict, stats.centre, stats)
     stats.predict_seconds = time.perf_counter() - t2
-    check_contract(rows)
+    if candidates_out is not None:
+        try:
+            n = write_jsonl(candidates_out, _candidate_rows(model, dedupe_queries(queries, RunStats())))
+            log.info("wrote top-%d candidates for %d queries to %s", CANDIDATES_K, n, candidates_out)
+        except Exception as exc:  # noqa: BLE001 - diagnostics only, never at the cost of predictions
+            log.error("could not write candidates to %s: %s", candidates_out, exc)
+    return rows
+
+
+def run(
+    input_dir: Path, output_dir: Path, mode: str = "baseline", candidates_out: Path | None = None
+) -> RunStats:
+    """Full pipeline. Always writes ``<output_dir>/predictions.jsonl`` (empty only if no id could be read).
+
+    Whatever fails (gazetteer, index, prediction; ``Exception`` includes ``MemoryError`` and
+    ``RecursionError``), every query id that could be read still gets a fallback row.
+    Raises ``NotImplementedError`` for modes other than ``baseline`` (before touching any file).
+    """
+    if mode != "baseline":
+        raise NotImplementedError(f"mode {mode!r} is not implemented yet (only 'baseline' is available)")
+    t0 = time.perf_counter()
+    stats = RunStats()
+
+    queries_path = input_dir / QUERIES_NAME
+    queries: list[QueryRow] = []
+    try:
+        for q in iter_queries(queries_path):
+            queries.append(q)
+    except Exception as exc:  # noqa: BLE001 - keep the ids recovered so far
+        stats.queries_error = f"{type(exc).__name__}: {exc}"
+        log.error(
+            "reading %s failed: %s; continuing with the %d queries read", queries_path, exc, len(queries)
+        )
+
+    rows: list[dict[str, Any]] | None = None
+    try:
+        rows = _predict_all(input_dir, queries, stats, candidates_out)
+    except Exception as exc:  # noqa: BLE001 - last resort, see docstring
+        stats.fatal_error = f"{type(exc).__name__}: {exc}"
+        log.exception("FATAL in gazetteer/index/prediction (%s): writing fallback rows for every query", exc)
+    if rows is None:
+        rows = build_predictions(queries, lambda _t: None, stats.centre, stats)
+
+    rows = check_contract(rows, stats.centre, stats)
     write_jsonl(output_dir / PREDICTIONS_NAME, rows)
+    stats.n_output = len(rows)
 
     stats.total_seconds = time.perf_counter() - t0
     per_q = 1000.0 * stats.predict_seconds / max(1, stats.n_output)
     log.info(
-        "done: %d predictions (%d duplicates dropped; fallback: %d empty, %d no-match, %d error) "
-        "in %.2f s total (index %.2f s, %.3f ms/query)",
+        "done: %d predictions (%d duplicates dropped; fallback: %d empty, %d no-match, %d error; "
+        "%d contract repairs) in %.2f s total (index %.2f s, %.3f ms/query)",
         stats.n_output,
         stats.n_duplicates,
         stats.n_fallback_empty,
         stats.n_fallback_nomatch,
         stats.n_fallback_error,
+        stats.n_contract_repairs,
         stats.total_seconds,
         stats.index_seconds,
         per_q,
@@ -282,10 +448,18 @@ def main(argv: list[str] | None = None) -> int:
         "--output", default=os.environ.get("GEOLOC_OUTPUT", DEFAULT_OUTPUT), help="output directory"
     )
     ap.add_argument("--mode", choices=MODES, default="baseline")
+    ap.add_argument(
+        "--candidates-out",
+        default=None,
+        help=f"optional: write the top-{CANDIDATES_K} baseline candidates per query (jsonl) for recall@k",
+    )
     args = ap.parse_args(argv)
+    if args.mode != "baseline":
+        ap.error(f"mode {args.mode!r} is not implemented yet (only 'baseline' is available)")
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     input_dir, output_dir = Path(args.input), Path(args.output)
-    run(input_dir, output_dir, args.mode)
+    cand = Path(args.candidates_out) if args.candidates_out else None
+    run(input_dir, output_dir, args.mode, cand)
     # Exit status 1 (with an empty predictions file already written) only if there was no queries file.
     return 0 if (input_dir / QUERIES_NAME).is_file() else 1
 

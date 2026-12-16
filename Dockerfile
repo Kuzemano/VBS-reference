@@ -2,7 +2,8 @@
 # Run:  docker run --rm --network none --cpus 4 --memory 16g \
 #         -v <in>:/input:ro -v <out>:/output r1-solution
 # Reads /input/queries.jsonl and /input/gazetteer/gazetteer.jsonl, writes /output/predictions.jsonl.
-FROM python:3.13-slim
+# Base pinned by digest (python:3.13-slim as of 2026-12-16) so the image rebuilds identically.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONHASHSEED=0 \
@@ -15,8 +16,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir --no-compile -r requirements.txt
+COPY requirements.txt requirements.lock.txt ./
+# The lock file pins the transitive dependencies too (joblib, threadpoolctl, ...).
+RUN pip install --no-cache-dir --no-compile -r requirements.txt -c requirements.lock.txt
 
 COPY src/ src/
 

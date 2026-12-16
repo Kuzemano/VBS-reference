@@ -495,9 +495,22 @@ Real texts equal to a generated test text after analyze: {ts.n_real_generated_du
 
 ## How to evaluate
 
-    python -m scripts.evaluate --pred <predictions.jsonl> --key secret/test/key.jsonl --group part
+Unzip `submission_public.zip` and `submission_teacher_only.zip` into the same folder. It then holds
+`reference/`, `data/`, `input/` (the competition input: `queries.jsonl` + `gazetteer/`) and `key.jsonl`.
 
-Teacher input: mount `secret/test/input/` as `/input` (contains `queries.jsonl` and `gazetteer/`).
+Reference solution (only Python is needed):
+
+    python reference/geocode.py --input input --output out
+    python reference/score.py out/predictions.jsonl key.jsonl
+
+or with Docker:
+
+    docker build -f reference/Dockerfile -t r1-reference .
+    docker run --rm --network none -v "<folder>/input:/input:ro" -v "<folder>/out:/output" r1-reference
+    python reference/score.py out/predictions.jsonl key.jsonl
+
+On this test set the reference scores **b = 0.9229** (824 queries). A team's solution is run the same way
+(mount `input/` as `/input`) and scored with the same `score.py` command.
 
 ## sha256 of the files
 

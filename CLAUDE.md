@@ -110,4 +110,7 @@ Rules:
 
 ## Current status
 
-Planning complete; implementation not started. See `PHASES.md` for the next phase.
+P0–P5, P7 and P8 done (2026-12-16); P6 (LightGBM) skipped pending the user's decision. Default Docker image =
+Hybrid (IR + knowledge graph), dev 0.9926; `--build-arg MODE=pure` = Pure IR, dev 0.9786. Results:
+`reports/results.md`; declared technologies and grey areas: `reports/technology_declaration.md`; status and open
+items: `PHASES.md`. Rule: in Hybrid, only IR or KG/SPARQL may rank or select.

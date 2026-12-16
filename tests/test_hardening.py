@@ -194,13 +194,14 @@ def test_kind_synonyms_and_unknown_labels(tmp_path: Path, caplog) -> None:
     labels = {
         "addr": "address", "house": "address", "ADDRESS": "address",
         "amenity": "poi", "shop": "poi", "object": "poi", "named_object": "poi",
-        "highway": "street", "road": "street", "way": "street",
+        "highway": "street", "road": "street",
         "settlement": "place", "municipality": "place", "admin": "place", "locality": "place",
     }  # fmt: skip
     for raw, canon in labels.items():
         assert predict.normalise_kind(raw) == canon
     assert predict.normalise_kind(" Street\t") == "street"
     assert predict.normalise_kind(None) is None
+    assert predict.normalise_kind("way") == "way"  # an OSM element type, not a kind: left alone (warned)
     recs = [
         make_rec(f"n/{i}", kind=k, street="X", hn=str(i))
         for i, k in enumerate(["poi", "ruin", "ruin", "Castle"])
@@ -350,6 +351,7 @@ def test_cli_default_comes_from_the_environment_and_the_flag_overrides_it(
 
     def fake_run(input_dir, output_dir, mode, *a, **k):
         seen.append(mode)
+        return predict.RunStats(output_ok=True)  # run() returns its stats; main() checks output_ok
 
     monkeypatch.setattr(predict, "run", fake_run)
     inp = _input(tmp_path)
@@ -383,3 +385,78 @@ def test_dockerfile_selects_the_mode_and_bakes_a_checked_backup_gazetteer() -> N
     assert "scripts.build_gazetteer" in text and "COPY --from=gazetteer /opt/geoloc/" in text
     assert "ODbL 1.0" in text and "GEOLOC_BACKUP_GAZETTEER=/opt/geoloc/gazetteer.jsonl" in text
     assert 'CMD ["--input", "/input", "--output", "/output"]' in text  # no --mode: the environment decides
+
+
+# ---- P8 final review: rename refused (single-file bind mount), lost output must not exit 0 --------------
+def test_refused_rename_falls_back_to_an_in_place_copy(tmp_path: Path, monkeypatch, caplog) -> None:
+    """EBUSY on os.replace (a single bind-mounted output file) must still leave the full file."""
+    import geoloc.io as gio
+
+    def busy(src, dst):
+        raise OSError(16, "Device or resource busy")
+
+    monkeypatch.setattr(gio.os, "replace", busy)
+    target = tmp_path / "predictions.jsonl"
+    target.write_text("", encoding="utf-8")  # the mounted file exists and is empty
+    rows = [{"id": "a", "lat": 42.0, "lon": 21.4}, {"id": "b", "lat": 42.1, "lon": 21.5}]
+    with caplog.at_level(logging.WARNING, logger="geoloc.io"):
+        assert write_jsonl(target, rows) == 2
+    assert [json.loads(x) for x in target.read_text(encoding="utf-8").splitlines()] == rows
+    assert not (tmp_path / "predictions.jsonl.tmp").exists()
+    assert "copying it in place" in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["baseline", "pure", "hybrid"])
+def test_full_run_with_refused_rename_writes_every_row(tmp_path: Path, monkeypatch, mode: str) -> None:
+    import geoloc.io as gio
+
+    monkeypatch.setattr(gio.os, "replace", lambda s, d: (_ for _ in ()).throw(OSError(16, "busy")))
+    inp, out = _input(tmp_path), tmp_path / "out"
+    assert predict.main(["--input", str(inp), "--output", str(out), "--mode", mode]) == 0
+    assert [r["id"] for r in _rows(out)] == [q for q, _ in QUERIES]
+    assert not (out / "predictions.jsonl.tmp").exists()
+
+
+def test_no_writable_output_exits_non_zero_and_says_so(tmp_path: Path, monkeypatch, caplog) -> None:
+    """A run that cannot write any predictions file must not report success."""
+
+    def refuse(*a, **k):
+        raise PermissionError(13, "Read-only file system")
+
+    monkeypatch.setattr(predict, "write_jsonl", refuse)
+    inp, out = _input(tmp_path), tmp_path / "out"
+    with caplog.at_level(logging.INFO, logger="geoloc.predict"):
+        assert predict.main(["--input", str(inp), "--output", str(out), "--mode", "pure"]) == 1
+    assert "NO complete predictions file exists" in caplog.text
+    assert "the provisional file stays" not in caplog.text
+    assert "OUTPUT FILE MISSING OR INCOMPLETE" in caplog.text
+
+
+def test_final_write_failure_with_provisional_file_still_exits_zero(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """The provisional file (one row per id) is a complete answer: the run succeeds, and the log says why."""
+    real = predict.write_jsonl
+    calls = {"n": 0}
+
+    def fail_last(path, rows, **k):
+        calls["n"] += 1
+        rows = list(rows)
+        if calls["n"] >= 3:  # 1 = centre rows, 2 = pure answer (hybrid), 3 = final
+            raise OSError(28, "No space left on device")
+        return real(path, rows, **k)
+
+    monkeypatch.setattr(predict, "write_jsonl", fail_last)
+    inp, out = _input(tmp_path), tmp_path / "out"
+    with caplog.at_level(logging.INFO, logger="geoloc.predict"):
+        assert predict.main(["--input", str(inp), "--output", str(out), "--mode", "hybrid"]) == 0
+    assert "the provisional file stays" in caplog.text
+    assert [r["id"] for r in _rows(out)] == [q for q, _ in QUERIES]
+
+
+def test_small_gazetteer_without_backup_is_used_with_a_warning(tmp_path: Path, caplog) -> None:
+    inp = _input(tmp_path)
+    with caplog.at_level(logging.WARNING, logger="geoloc.predict"):
+        recs = predict.load_gazetteer_with_backup(inp)
+    assert len(recs) == len(synthetic_gazetteer())
+    assert "no larger backup is available" in caplog.text

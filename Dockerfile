@@ -35,6 +35,8 @@ print('backup gazetteer records:', n); assert n >= 1000, n" \
 # ---- stage 2: the inference image -------------------------------------------------------------------------
 FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 ARG MODE=hybrid
+# a typo (e.g. MODE=pur) must fail the build, not silently ship a Hybrid image as the Pure-IR submission
+RUN case "$MODE" in hybrid|pure|baseline) ;; *) echo "invalid MODE=$MODE (hybrid|pure|baseline)" >&2; exit 1;; esac
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONHASHSEED=0 \

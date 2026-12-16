@@ -26,6 +26,7 @@ Grey areas to declare:
 | P3 | Normalisation tables (homoglyph folding, Cyrillic↔Latin transliteration, abbreviations, digraphs), applied identically to documents and queries | the allowed fixed-table helper |
 | P4 | Ties broken by gazetteer row order | deterministic, not a ranking signal |
 | P5 | Fallback chain pure → frozen BM25 baseline → city centre (median of address and POI coordinates) | the baseline is also IR; the centre is a computed constant, not a ranking |
+| P6 | Gazetteer loading (both submissions): `kind` labels are lower-cased and mapped through a fixed synonym table (e.g. `named_object` → `poi`, `highway` → `street`, `settlement` → `place`; unknown labels kept and warned); the organiser file is used unless it has fewer than 1,000 usable records, in which case our own extraction baked into the image is used (ERROR logged) | fixed-table I/O normalisation and input selection, not ranking |
 
 ## Hybrid: what ranks or selects
 

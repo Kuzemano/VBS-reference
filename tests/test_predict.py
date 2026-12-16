@@ -116,7 +116,7 @@ def test_malformed_lines_skipped_unless_id_recoverable(tmp_path: Path, caplog) -
     assert [r["id"] for r in rows] == ["ok1", "broken1", 42, "ok2"]
     assert (rows[1]["lat"], rows[1]["lon"]) == GAZ_CENTRE
     assert (rows[2]["lat"], rows[2]["lon"]) == GAZ_CENTRE
-    assert sum("malformed" in m for m in caplog.messages) == 6
+    assert sum("skipping malformed line" in m for m in caplog.messages) == 6
     _assert_valid(rows)
     assert stats.n_output == 4
 

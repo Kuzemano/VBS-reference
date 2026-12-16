@@ -57,6 +57,8 @@ outputs are never overwritten without `--force`. In a fresh clone the only exist
 `reports/gazetteer_stats.md` and `reports/queries_stats.md`, so steps 1 and 2 pass `--force`; they regenerate those
 reports byte-identically, and `git diff --stat` afterwards should print nothing (this is itself a reproducibility
 check; verified on 2026-12-16 from a fresh clone: same gazetteer, queries, reports and dev scores, 654 tests pass).
+The commands below use `python` for the venv's interpreter: activate it first (`.venv\Scripts\activate` on Windows,
+`source .venv/bin/activate` elsewhere) or write `.venv/Scripts/python` instead.
 
 ```bash
 # 1. Gazetteer from the frozen OSM extract (SHA-256 checked, opened read-only), ~1.5 min
@@ -85,7 +87,7 @@ Other tools:
 | Command | Purpose |
 |---|---|
 | `python -m scripts.evaluate ... --recall-from <candidates.jsonl>` | candidate recall@1/10/50 (`geoloc.predict --candidates-out`) |
-| `python -m scripts.bootstrap_compare` | paired bootstrap CI between two prediction files |
+| `python -m scripts.bootstrap_compare --a a_pq.jsonl --b b_pq.jsonl` | paired bootstrap CI between two systems (per-query dumps from `evaluate --dump-per-query`) |
 | `python -m scripts.tune_pure`, `python -m scripts.tune_hybrid --prepare --sweep all` | train-only tuning (hybrid sweep ~45 min) |
 | `python -m scripts.p5_probes` | hybrid probe sets (POI names with до/кај, unnumbered streets) |
 | `python -m scripts.spotcheck_gazetteer` | random gazetteer records with OSM links for a manual check |
@@ -93,7 +95,8 @@ Other tools:
 ## Tests and lint
 
 ```bash
-python -m pytest -q                          # fast suite: add -m "not slow" to skip the gazetteer rebuild test
+python -m pytest -q                          # full suite (~4 min, includes the gazetteer rebuild test)
+python -m pytest -q -m "not slow"            # fast suite (~1.5 min)
 GEOLOC_STRICT_DATA=1 python -m pytest -q     # fail instead of skip when generated data is missing
 ruff check . && ruff format --check .
 ```

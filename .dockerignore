@@ -20,3 +20,12 @@ tmp/
 .mypy_cache/
 **/*.egg-info/
 *.md
+# README scratch dirs and anything secret-looking (never needed in the image)
+in/
+out/
+out_*/
+.env
+.env.*
+*.pem
+*.key
+credentials*.json

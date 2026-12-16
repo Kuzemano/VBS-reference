@@ -71,7 +71,8 @@ MIN_USABLE_RECORDS = 1000  # fewer usable organiser records than this: the backu
 KIND_SYNONYMS: dict[str, str] = {
     **dict.fromkeys(("address", "addr", "house"), "address"),
     **dict.fromkeys(("poi", "named_object", "amenity", "shop", "object"), "poi"),
-    **dict.fromkeys(("street", "highway", "road", "way"), "street"),
+    # not "way": an OSM element type (node/way/relation) in a kind column would make buildings streets
+    **dict.fromkeys(("street", "highway", "road"), "street"),
     **dict.fromkeys(("place", "settlement", "municipality", "admin", "locality"), "place"),
 }
 CANDIDATES_K = 50
@@ -161,6 +162,14 @@ def load_gazetteer_with_backup(input_dir: Path, report: dict[str, int] | None = 
             if report is not None:
                 report.update(counters)
             return records
+    if len(best) < MIN_USABLE_RECORDS:
+        log.warning(
+            "gazetteer under %s has only %d usable records (< %d) and no larger backup is available at %s",
+            input_dir,
+            len(best),
+            MIN_USABLE_RECORDS,
+            backup,
+        )
     return best
 
 
@@ -341,6 +350,8 @@ class RunStats:
     centre: tuple[float, float] = field(default=FALLBACK_CONSTANT)
     fatal_error: str = ""  # non-empty if the last-resort guard fired (output is then all fallback rows)
     queries_error: str = ""  # non-empty if reading the queries failed (output has the ids read before)
+    output_error: str = ""  # non-empty if the final predictions file could not be written
+    output_ok: bool = False  # a complete predictions file (final or provisional) exists at the end of the run
 
 
 def _row(qid: Any, lat: float, lon: float, osm_id: Any = None) -> dict[str, Any]:
@@ -566,6 +577,15 @@ def _hybrid_resolve(resolver: Any, queries: list[QueryRow], stats: RunStats) -> 
         return None
 
 
+def _complete_file(path: Path, n_rows: int) -> bool:
+    """True if ``path`` holds ``n_rows`` lines (the provisional file has one line per accepted query)."""
+    try:
+        with open(path, "rb") as fh:
+            return sum(1 for line in fh if line.strip()) == n_rows
+    except OSError:
+        return False
+
+
 def _write_provisional(
     output_dir: Path, make_rows: Callable[[], list[dict[str, Any]]], centre: tuple[float, float]
 ) -> None:
@@ -706,21 +726,31 @@ def run(
         rows = build_predictions(queries, lambda _t: None, stats.centre, stats)
 
     rows = check_contract(rows, stats.centre, stats)
+    out_path = output_dir / PREDICTIONS_NAME
     try:
-        write_jsonl(output_dir / PREDICTIONS_NAME, rows, skip_bad_rows=True)
-    except Exception as exc:  # noqa: BLE001 - the provisional file written earlier stays in place
-        log.error(
-            "could not write the final predictions (%s: %s); the provisional file stays",
-            type(exc).__name__,
-            exc,
-        )
+        write_jsonl(out_path, rows, skip_bad_rows=True)
+        stats.output_ok = True
+    except Exception as exc:  # noqa: BLE001 - a provisional file written earlier may still be in place
+        stats.output_error = f"{type(exc).__name__}: {exc}"
+        stats.output_ok = _complete_file(out_path, len(rows))
+        if stats.output_ok:
+            log.error(
+                "could not write the final predictions (%s); the provisional file stays", stats.output_error
+            )
+        else:
+            log.error(
+                "could not write the final predictions (%s) and NO complete predictions file exists at %s",
+                stats.output_error,
+                out_path,
+            )
     stats.n_output = len(rows)
 
     stats.total_seconds = time.perf_counter() - t0
     per_q = 1000.0 * stats.predict_seconds / max(1, stats.n_output)
     log.info(
-        "done: %d predictions (%d duplicates dropped; fallback: %d empty, %d no-match, %d error, %d hybrid; "
-        "%d contract repairs) in %.2f s total (index %.2f s, %.3f ms/query)",
+        "done%s: %d predictions (%d duplicates dropped; fallback: %d empty, %d no-match, %d error, "
+        "%d hybrid; %d contract repairs) in %.2f s total (index %.2f s, %.3f ms/query)",
+        "" if stats.output_ok else " (OUTPUT FILE MISSING OR INCOMPLETE)",
         stats.n_output,
         stats.n_duplicates,
         stats.n_fallback_empty,
@@ -777,9 +807,10 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"mode {args.mode!r} is not implemented yet (available: {', '.join(IMPLEMENTED_MODES)})")
     input_dir, output_dir = Path(args.input), Path(args.output)
     cand = Path(args.candidates_out) if args.candidates_out else None
-    run(input_dir, output_dir, args.mode, cand, args.variant)
-    # Exit status 1 (with an empty predictions file already written) only if there was no queries file.
-    return 0 if (input_dir / QUERIES_NAME).is_file() else 1
+    stats = run(input_dir, output_dir, args.mode, cand, args.variant)
+    # Exit status 1 if there was no queries file (an empty predictions file is still written) or if no
+    # complete predictions file could be written, so a harness never mistakes a lost output for success.
+    return 0 if (input_dir / QUERIES_NAME).is_file() and stats.output_ok else 1
 
 
 if __name__ == "__main__":

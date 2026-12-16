@@ -6,6 +6,7 @@ import gzip
 import json
 import logging
 import os
+import shutil
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -118,8 +119,9 @@ def write_jsonl(path: str | Path, rows: Iterable[dict[str, Any]], *, skip_bad_ro
 
     Parent directories are created. Key order is preserved as given (callers control determinism).
     The file is written to ``<path>.tmp`` and moved over ``path`` with ``os.replace`` only when complete, so a
-    failure part-way leaves a previous file intact (and no half-written one). A row that cannot be serialised
-    raises ``ValueError`` (NaN, infinity), or is logged and left out when ``skip_bad_rows`` is true.
+    failure part-way leaves a previous file intact (and no half-written one). If the rename itself is refused
+    (e.g. a single bind-mounted file), the finished file is copied over ``path`` in place. A row that cannot
+    be serialised raises ``ValueError`` (NaN, infinity), or is logged and dropped if ``skip_bad_rows``.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -140,7 +142,15 @@ def write_jsonl(path: str | Path, rows: Iterable[dict[str, Any]], *, skip_bad_ro
                 fh.write(line)
                 fh.write("\n")
                 n += 1
-        os.replace(tmp, path)
+        try:
+            os.replace(tmp, path)
+        except OSError as exc:
+            # The rename can be refused although writing works: a single file bind-mounted at ``path``
+            # (EBUSY), a file held open by another process, some network/overlay filesystems. Copy the
+            # finished file over ``path`` in place instead, so a safety feature never costs the output.
+            log.warning("could not rename %s over %s (%s); copying it in place instead", tmp, path, exc)
+            shutil.copyfile(tmp, path)
+            tmp.unlink(missing_ok=True)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

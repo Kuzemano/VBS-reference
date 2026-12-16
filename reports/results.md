@@ -2,8 +2,10 @@
 
 Measured on 2026-12-16 at commit `23e6536` (scores re-checked after the P7 hardening at `99060fa`: unchanged) with the official metric (`geoloc.evaluate`): `s = 1` for `d ≤ 50 m`,
 linear down to `0` at `1000 m`, mean over all ids. All three systems use the same gazetteer
-(`data/processed/gazetteer.jsonl`, 14,068 records, sha256 `59713b90…`). Every number in this file was produced by
-`python -m geoloc.predict --mode <mode>` then `python -m scripts.evaluate --group slice`.
+(`data/processed/gazetteer.jsonl`, 14,068 records, sha256 `59713b90…`). Scores, accuracies and recall come from
+`python -m geoloc.predict --mode <mode>` then `python -m scripts.evaluate --group slice`; the confidence intervals
+from `scripts/bootstrap_compare.py`, the probe rows from `scripts/p5_probes.py`, and the runtimes from container runs
+(they vary by a few seconds between runs).
 
 | System | What ranks | Docker |
 |---|---|---|
@@ -35,7 +37,9 @@ Accuracy and distance (overall):
 | Acc@500 | 0.946 | 0.987 | 0.996 |
 | median d (m) | 0.0 | 0.0 | 0.0 |
 | K5 median d (m) | 103.1 | 100.5 | 40.4 |
-| candidate recall@1 / @10 / @50 | .789 / .915 / .985 | .849 / .964 / .990 | .915 / .983 / .997 |
+| candidate recall@1 / @10 / @50 | .789 / .915 / .985 | .849 / .964 / .990 | .915 / .983 / .997 (¹) |
+
+(¹) Hybrid's candidate list starts with its own resolved point, so its recall@1 equals its Acc@50 by construction.
 
 Paired bootstrap, hybrid − pure (1,000 resamples, `scripts/bootstrap_compare.py`): overall +0.0141, 95% CI
 [+0.0096, +0.0186]; K5 +0.0665 [+0.0471, +0.0895]; held-out +0.0109 [+0.0040, +0.0206]. Pure − baseline: +0.0432,
@@ -67,7 +71,7 @@ Hybrid probe sets (`python -m scripts.p5_probes`):
 |---|---|---|---|
 | 1,500 dev queries, total | ~2 s | ~3 s | ~30 s |
 | per query | 0.16 ms | 0.6 ms | 13–14 ms |
-| 3,000 queries | | | ~44 s wall, peak RSS 567 MB |
+| 3,000 queries | | | 39–44 s wall, peak RSS 524–567 MB |
 | 3× gazetteer (42k records), 2,000 queries | | | ~101 s wall, peak RSS 1.35 GB |
 
 The limit is 1 h for about 2,000 queries. Image size 478 MB (includes the backup gazetteer).

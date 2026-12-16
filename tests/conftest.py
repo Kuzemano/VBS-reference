@@ -7,6 +7,15 @@ from typing import Any
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never see a developer's or the image's run-time settings (mode, backup gazetteer, I/O dirs)."""
+    for var in ("GEOLOC_MODE", "GEOLOC_BACKUP_GAZETTEER", "GEOLOC_INPUT", "GEOLOC_OUTPUT"):
+        monkeypatch.delenv(var, raising=False)
+    # the default backup path exists inside the image; point it at nothing unless a test sets it
+    monkeypatch.setenv("GEOLOC_BACKUP_GAZETTEER", "/nonexistent/geoloc-backup-gazetteer.jsonl")
+
+
 def make_rec(
     osm_id: str,
     kind: str = "address",

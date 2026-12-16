@@ -58,6 +58,40 @@ def preposition_queries(records: list[dict[str, Any]]) -> list[tuple[str, int]]:
     return qs
 
 
+def preposition_variant_queries(
+    records: list[dict[str, Any]], seed: int = DEFAULT_SEED
+) -> list[tuple[str, str, int]]:
+    """``(group, text, target row)``: the same POIs as real people write them (reviewer probe).
+
+    Groups: ``lower``, ``latin_plain``, ``latin_official``, ``cat_prefix`` ("ресторан Кај Злате"),
+    ``cat_suffix``, ``with_city``, ``latin_muni``, ``typo`` (one character edit of one word) and
+    ``with_street`` ("name, street" without a number).
+    """
+    from geoloc.generate.noise import apply_typos
+    from geoloc.normalize import to_latin_official, to_latin_plain
+
+    rng = random.Random(seed)
+    out: list[tuple[str, str, int]] = []
+    for i in preposition_pois(records):
+        nm = records[i]["names"]["name"]
+        muni = records[i].get("municipality") or ""
+        variants = {
+            "lower": nm.lower(),
+            "latin_plain": to_latin_plain(nm) or nm,
+            "latin_official": to_latin_official(nm) or nm,
+            "cat_prefix": "ресторан " + nm,
+            "cat_suffix": nm + " ресторан",
+            "with_city": nm + ", Скопје",
+            "latin_muni": to_latin_plain(f"{nm} {muni}") or nm,
+        }
+        words, _ = apply_typos(nm.split(), rng, 1)
+        variants["typo"] = " ".join(words)
+        if records[i].get("street"):
+            variants["with_street"] = f"{nm}, {records[i]['street']}"
+        out.extend((g, t, i) for g, t in variants.items())
+    return out
+
+
 def unnumbered_street_queries(kg, n: int, seed: int = DEFAULT_SEED) -> list[tuple[str, list[int]]]:
     """``(query, member rows)`` for ``n`` street entities with no numbered record (name unique to them)."""
     records = kg.records
@@ -91,6 +125,27 @@ def unnumbered_street_queries(kg, n: int, seed: int = DEFAULT_SEED) -> list[tupl
     return out
 
 
+def _score_variants(records, resolver, retriever, seed, best) -> dict[str, Any]:
+    vq = preposition_variant_queries(records, seed)
+    texts = [t for _, t, _ in vq]
+    pure = retriever.search_batch(texts, 1)
+    hyb = resolver.resolve_all(texts)
+    groups: dict[str, dict[str, Any]] = {}
+    for (g, t, row), p, h in zip(vq, pure, hyb, strict=True):
+        sp = best(row, records[p[0].index]["lat"], records[p[0].index]["lon"]) if p else 0.0
+        sh = 0.0 if isinstance(h, Exception) else best(row, h.lat, h.lon)
+        d = groups.setdefault(g, {"n": 0, "pure": 0.0, "hybrid": 0.0, "worse": []})
+        d["n"] += 1
+        d["pure"] += sp
+        d["hybrid"] += sh
+        if sh < sp - 1e-9:
+            d["worse"].append(t)
+    for d in groups.values():
+        d["pure"] /= d["n"]
+        d["hybrid"] /= d["n"]
+    return groups
+
+
 def evaluate_probes(
     records: list[dict[str, Any]], resolver, retriever, n_streets: int, seed: int
 ) -> dict[str, Any]:
@@ -120,6 +175,7 @@ def evaluate_probes(
         "hybrid": float(np.mean(sh)),
         "worse": [t for (t, _), a, b in zip(pq, sp, sh, strict=True) if b < a - 1e-9],
     }
+    out["variants"] = _score_variants(records, resolver, retriever, seed, best)
     us = unnumbered_street_queries(resolver.kg, n_streets, seed)
     texts = [t for t, _ in us]
     pure = retriever.search_batch(texts, 1)
@@ -151,6 +207,13 @@ def main(argv: list[str] | None = None) -> int:
     res = evaluate_probes(records, hr, hr.pr, args.n_streets, args.seed)
     sys.stdout.reconfigure(encoding="utf-8")
     for name, r in res.items():
+        if name == "variants":
+            for g, d in r.items():
+                line = f"variant {g}: n={d['n']} pure={d['pure']:.4f} hybrid={d['hybrid']:.4f}"
+                print(f"{line} worse={len(d['worse'])}")
+                for t in d["worse"]:
+                    print(f"   hybrid worse than pure: {t!r}")
+            continue
         print(f"{name}: n={r['n']} pure={r['pure']:.4f} hybrid={r['hybrid']:.4f}")
         for t in r.get("worse", []):
             print(f"   hybrid worse than pure: {t!r}")

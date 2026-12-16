@@ -52,13 +52,14 @@ import numpy as np
 
 from geoloc.geo import HouseNumber, Numbered, parse_housenumber, resolve_number
 from geoloc.kg import TYPE_WORDS, GazetteerKG, Row
-from geoloc.normalize import analyze
-from geoloc.parse import CITY_WORDS, PlaceTable, parse_query
+from geoloc.normalize import analyze, ascii_fold
+from geoloc.parse import CITY_WORDS, LANDMARK_PREPS, PlaceTable, parse_query, ul_digit_rewrite
 from geoloc.retrieval.pure import PureRetriever, top_k_indices
 
 log = logging.getLogger(__name__)
 
 _CHUNK = 64
+_PREP_WORDS = frozenset(p[0] for p in LANDMARK_PREPS if len(p) == 1)
 CITY_TOKENS = frozenset(analyze(w)[0] for w in CITY_WORDS if analyze(w))
 MAX_TIED = 30  # candidates in one SPARQL expected-loss choice (its cost grows with the square)
 MAX_EXACT_STREETS = 200  # same-named streets (village "Улица 4" exists in dozens of settlements)
@@ -127,6 +128,8 @@ class HybridResolver:
         self.kind = [r.get("kind") for r in records]
         self.is_segment = np.array([k == "street" for k in self.kind], dtype=bool)
         self.is_place = np.array([k == "place" for k in self.kind], dtype=bool)
+        # the record's own name contains a landmark preposition ("Кај Џино"): the analyzer drops such words
+        self.name_has_prep = np.array([self._name_has_prep(r) for r in records], dtype=bool)
         self.has_name = np.array([bool(t) for t in self.pr.documents.fields["name"]], dtype=bool)
         self.muni_arr = np.array(kg.muni_of_row, dtype=object)
         self.settle_arr = np.array(kg.settle_of_row, dtype=object)
@@ -267,18 +270,23 @@ class HybridResolver:
         type_word = bool(_TYPE_WORD.search(p.street_name.lower()))
         found: list[int] = []
         for text in (p.street_core, p.street_name):
-            toks = [t for t in analyze(text) if t not in TYPE_WORDS]
-            if toks:
-                found.extend(names.get(frozenset(toks), []))
-            if toks or type_word:
-                for num in numbers:
-                    found.extend(names.get(frozenset((*toks, str(num))), []))
-                    found.extend(names.get(frozenset((*toks, f"ulica_{num}", str(num))), []))
+            # "ул. 10" is "Улица 10" first (a village street named by its number); only if no such
+            # street exists is it read literally (a street called "10")
+            for reading in dict.fromkeys((ul_digit_rewrite(text), text)):
+                toks = [t for t in analyze(reading) if t not in TYPE_WORDS]
+                if toks:
+                    found.extend(names.get(frozenset(toks), []))
+                if toks or type_word:
+                    for num in numbers:
+                        found.extend(names.get(frozenset((*toks, str(num))), []))
+                        found.extend(names.get(frozenset((*toks, f"ulica_{num}", str(num))), []))
+                if found:
+                    break
             if found:
                 break
-        unique = sorted(set(found))[:MAX_EXACT_STREETS]
+        unique = sorted(set(found))[: 4 * MAX_EXACT_STREETS]
         scored = [(j, float(gs[j]) if len(gs) else 0.0) for j in unique]
-        return self.kg.rank_streets(scored, p.municipality, p.settlement)
+        return self.kg.rank_streets(scored, p.municipality, p.settlement)[:MAX_EXACT_STREETS]
 
     # ------------------------------------------------------------------------------------------
     # Routes
@@ -434,10 +442,19 @@ class HybridResolver:
             return self._res(t, "address", "ir-top1")
         return None
 
+    @staticmethod
+    def _name_has_prep(rec: dict[str, Any]) -> bool:
+        names = rec.get("names")
+        name = names.get("name") if isinstance(names, dict) else None
+        if rec.get("kind") == "street" or not isinstance(name, str):
+            return False
+        return any(ascii_fold(w) in _PREP_WORDS for w in re.findall(r"[^\W\d_]+", name))
+
     def _is_poi_name(self, p, f: np.ndarray) -> bool:
-        """The whole query is (the name of) one object, not "street + landmark": the IR top-1 record's name
-        field covers every query word (place and city words aside), and the query shows no street part
-        (``бб``, a street-type word) that would make the preposition a landmark phrase."""
+        """The whole query is (the name of) one object, not "street + landmark". Never when the query shows a
+        street part (``бб``, a street-type word). Otherwise yes when nothing precedes the preposition,
+        when the IR top-1 record's own name contains a landmark preposition, or when its name field covers
+        every query word (place and city words aside)."""
         if p.bb or _TYPE_WORD.search(p.street_name.lower()):
             return False
         if (
@@ -449,6 +466,11 @@ class HybridResolver:
                 True  # nothing before the preposition ("Кај Џино"): there is no street to anchor a landmark
             )
         t = int(top_k_indices(f, 1)[0])
+        if self.name_has_prep[t]:
+            # the best match for the whole query is an object whose own name contains a landmark preposition
+            # ("ресторан Кај Злате", a typo in "Жичница до Милениумски крст", "Кај Перо, Орце Николов"): the
+            # preposition belongs to the name, whatever else the query says around it
+            return True
         name = set(self.pr.documents.fields["name"][t])
         skip = {tok for m in p.mentions for tok in analyze(p.text[m.start : m.end])} | CITY_TOKENS
         words = [tok for tok in analyze(p.ir_text) if tok not in skip]

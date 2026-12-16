@@ -33,22 +33,26 @@ geometry, never computes a medoid and never orders streets itself.
 
 ### Declared grey area: IR-score fusion rules with a KG flag
 
-These four rules compare IR scores (or an IR index field) with a threshold or add a KG flag. They are the only
+These five rules compare IR scores (or an IR index field) with a threshold or add a KG flag. They are the only
 selection logic that is not a SPARQL query; each constant is tuned on train (`reports/p5_tuning.md`).
 
 | rule | what it compares | constant |
 |---|---|---|
 | street margin | the street of the IR top-1 record is accepted when its street-only IR score is at least `(1 - m)` times the best street entity's score | `street_margin` 0.45 |
 | place margin | when the IR top-1 is a `place` record, a non-place candidate whose IR score is within `m` of it wins | `place_margin` 0.30 |
-| landmark pair score | landmark candidate and street candidate pairs are tried in the order of IR landmark score + IR street score + 1 if the street's name equals the query's street name (a KG flag); the first pair for which SPARQL finds street objects within the radius wins | radius 150 m |
-| whole query is one POI name | a query with no `бб` and no street-type word whose every word (place and city words aside) is a token of the IR top-1 record's `name` field is not a landmark query ("Кај Џино", "Жичница до Милениумски крст - Водно") | none |
+| landmark pair score | landmark candidate and street candidate pairs are tried in the order of IR landmark score + IR street score + 1 if the street's name equals the query's street name (a KG flag); the first pair for which SPARQL finds street objects within the radius wins | radius 175 m |
+| whole query is one POI name | a query with no `бб` and no street-type word is not a landmark query when nothing precedes the preposition ("Кај Џино"), when the IR top-1 record's own name contains a landmark preposition (a flag computed from the name at index time: "ресторан Кај Злате", a typo in "Жичница до Милениумски крст - Водно" and "Кај Перо, Орце Николов" all have the POI as IR top-1), or when its `name` field covers every query word | none |
 | tie set | the near-tied set is the chain of IR scores within `tie_eps` of the top that breaks at the first drop larger than `tie_gap` | 0.05 / 0.02 |
+
+Two more readings are fixed-table rewrites, not rankings: `ул. 10` / `ul.10` is read as `Улица 10` (a village
+street named by its number) before it is read literally as a street called "10"; the glued word `Кордис1` is not
+split when it is itself an index term.
 
 ## The graph
 
 Built once at startup from `gazetteer.jsonl` (schema fields only; never `tags` or `members`), 194,848 triples for the
 14,068 records, or loaded from `<input>/gazetteer/gazetteer.ttl` when that file exists, parses in under
-`MAX_TTL_BYTES` (256 MB) and uses this vocabulary for at least 99% of the records (checked with SPARQL; otherwise the
+`MAX_TTL_BYTES` (64 MB) and uses this vocabulary for at least 99% of the records (checked with SPARQL; otherwise the
 reason is logged and the jsonl build is used; nothing in a foreign vocabulary is guessed). We do not have the
 organisers' `.ttl`; the round trip `build_graph -> turtle -> GazetteerKG.build` is tested.
 

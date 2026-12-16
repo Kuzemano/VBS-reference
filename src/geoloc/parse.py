@@ -431,6 +431,11 @@ _HYPHEN_SUFFIX = re.compile(r"(?<=\d)\s?[-/.]\s?(?=[^\W\d_](?![^\W\d_]))")
 _UL_DIGIT = re.compile(r"(?<![^\W_])(?:ул|ul)\.?\s*(?=\d)", re.IGNORECASE)
 
 
+def ul_digit_rewrite(text: str) -> str:
+    """``ул. 10`` / ``ul.10`` -> ``улица 10``: a village street named by its number (``Улица 10``)."""
+    return " ".join(_UL_DIGIT.sub("улица ", text).split())
+
+
 def _ir_text(text: str, bb_spans: Sequence[tuple[int, int]], phone_spans: Sequence[tuple[int, int]]) -> str:
     s = _cut(text, [*bb_spans, *phone_spans])
     s = _GLUE_LETTER_DIGIT.sub(" ", s)

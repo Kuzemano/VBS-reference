@@ -347,7 +347,12 @@ PREP_POIS = [
 def prep_hr(synth) -> HybridResolver:
     from tests.conftest import make_rec
 
-    pois = [make_rec(i, kind="poi", name=n, muni=m, lat=la, lon=lo) for i, n, m, la, lo in PREP_POIS]
+    pois = [
+        make_rec(
+            i, kind="poi", name=n, muni=m, lat=la, lon=lo, street="Илинденска" if i == "node/901" else None
+        )
+        for i, n, m, la, lo in PREP_POIS
+    ]
     return HybridResolver.build([*synth, *pois])
 
 
@@ -371,7 +376,8 @@ def test_a_real_landmark_query_still_uses_the_landmark_route_when_the_street_is_
     not (ROOT / "data" / "processed" / "gazetteer.jsonl").is_file(), reason="no built gazetteer"
 )
 def test_real_gazetteer_preposition_pois_are_no_worse_than_pure() -> None:
-    """The 20 gazetteer POIs whose names contain a landmark preposition, with and without the municipality."""
+    """The 20 gazetteer POIs whose names contain a landmark preposition: as written, with the municipality,
+    and in the variants real people type (category word, Latin, one typo, "name, street")."""
     from scripts.p5_probes import evaluate_probes
 
     records = predict.load_gazetteer(ROOT / "data" / "processed" / "gazetteer.jsonl")
@@ -381,6 +387,41 @@ def test_real_gazetteer_preposition_pois_are_no_worse_than_pure() -> None:
     assert res["preposition"]["worse"] == []
     assert res["preposition"]["hybrid"] >= res["preposition"]["pure"]
     assert res["unnumbered"]["hybrid"] >= res["unnumbered"]["pure"]
+    variants = res["variants"]
+    assert {"cat_prefix", "cat_suffix", "typo", "with_street", "latin_plain"} <= set(variants)
+    for group, d in variants.items():
+        assert d["hybrid"] >= d["pure"] - 0.06, (group, d)
+        if group != "typo":
+            assert d["worse"] == [], (group, d["worse"])
+    # a typo can make the POI tie exactly with 160 records of a same-named street; pure then wins by row order
+    assert sum(len(d["worse"]) for d in variants.values()) <= 1
+
+
+def test_category_word_typo_and_street_variants_of_a_preposition_poi(prep_hr) -> None:
+    for text, oid in [
+        ("ресторан Кај Џино", "node/901"),
+        ("Кај Џино ресторан, Центар", "node/901"),
+        ("Жичница до Милениумски крст - Водно ресторан", "node/902"),
+        ("ресторан Жичница до Милениумски крст - Водно", "node/902"),
+        ("Жичница до Милениумски њкрст - Водно", "node/902"),  # one typo
+        ("zicnica do milenium krst - Vodno", "node/902"),
+        ("Кај Џино, Илинденска", "node/901"),  # "name, street" with no number
+        ("кафана Kaj Tetka Lile, Аеродром", "node/903"),
+    ]:
+        r = prep_hr.resolve_all([text])[0]
+        assert (r.route, r.osm_id) == ("general", oid), (text, r)
+
+
+def test_landmark_queries_still_use_the_landmark_route_when_the_landmark_name_has_a_preposition(
+    prep_hr,
+) -> None:
+    # бб / a street-type word make the preposition a landmark phrase even if the landmark's name contains one
+    for text in (
+        "ул. Партизанска бб, до Кај Џино",
+        "Партизанска бб, кај Кај Џино",
+        "ул. Партизанска, до Кај Џино",
+    ):
+        assert prep_hr.resolve_all([text])[0].route == "landmark", text
 
 
 def test_street_without_numbered_records_gets_its_street_level_point(hr) -> None:
@@ -459,3 +500,59 @@ def test_hybrid_output_is_identical_across_processes_and_hash_seeds(tmp_path: Pa
         assert proc.returncode == 0, proc.stderr[-600:]
         outs.append((out / "predictions.jsonl").read_bytes())
     assert outs[0] == outs[1] and outs[0].count(b"\n") == len(qs)
+
+
+# ---------------------------------------------------------------------------------------------
+# "ул. N" is "Улица N" (a street named by its number), not a street literally called "N"
+# ---------------------------------------------------------------------------------------------
+def _ul_gazetteer():
+    from tests.conftest import make_rec
+
+    return [
+        make_rec(
+            "n/1", street="Улица 1", hn="3", lat=41.95, lon=21.55, settlement="Идризово", muni="Гази Баба"
+        ),
+        make_rec(
+            "n/2", street="Улица 1", hn="9", lat=41.951, lon=21.55, settlement="Идризово", muni="Гази Баба"
+        ),
+        make_rec(
+            "n/3", street="Улица 1", hn="17", lat=41.80, lon=21.30, settlement="Бардовци", muni="Карпош"
+        ),
+        make_rec("n/4", street="1", hn="4", lat=42.2, lon=21.7, settlement="Скопје", muni="Чаир"),
+        make_rec("n/5", street="1", hn="5", lat=42.2005, lon=21.7, settlement="Скопје", muni="Чаир"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "oid"),
+    [
+        ("ул. 1 бр. 9", "n/2"),
+        ("ул.1 бр.9, Идризово", "n/2"),
+        ("ul. 1 br. 9", "n/2"),
+        ("ул. 1 бр. 17 Бардовци", "n/3"),
+        ("Улица 1 бр. 3", "n/1"),
+    ],
+)
+def test_ul_digit_street_is_the_village_street_named_by_its_number(text, oid) -> None:
+    hr = HybridResolver.build(_ul_gazetteer())
+    r = hr.resolve_all([text])[0]
+    assert (r.route, r.osm_id) == ("address", oid), (text, r)
+
+
+def test_ul_digit_street_with_a_missing_number_stays_on_that_street_not_on_a_street_called_1() -> None:
+    hr = HybridResolver.build(_ul_gazetteer())
+    r = hr.resolve_all(["ул. 1 бр. 6, Идризово"])[0]
+    assert r.route == "address" and r.detail == "interpolated"
+    assert 41.95 < r.lat < 41.951  # between Улица 1 3 and 9 in Идризово, not on the street "1" at 42.2
+
+
+def test_ul_digit_is_read_literally_when_no_numbered_street_of_that_name_exists() -> None:
+    from tests.conftest import make_rec
+
+    only_literal = [
+        make_rec("n/4", street="1", hn="4", lat=42.2),
+        make_rec("n/5", street="1", hn="5", lat=42.2005),
+    ]
+    hr = HybridResolver.build(only_literal)
+    r = hr.resolve_all(["ул. 1 бр. 5"])[0]
+    assert (r.route, r.osm_id) == ("address", "n/5")

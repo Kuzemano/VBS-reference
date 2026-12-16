@@ -36,7 +36,8 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -736,22 +737,24 @@ class GazetteerKG:
     # ------------------------------------------------------------------------------------------
     # Candidate sets: IR scores written into the graph for the length of one SPARQL query
     # ------------------------------------------------------------------------------------------
-    def _candidate_set(self, targets: Sequence[tuple[URIRef, float]]) -> tuple[URIRef, list[URIRef]]:
+    @contextmanager
+    def _candidate_set(self, targets: Sequence[tuple[URIRef, float]]) -> Iterator[URIRef]:
+        """A transient ``gz:candidate`` set in the graph; removed on exit, also when a query fails."""
         self._counter += 1
         q = QUERY_NS[str(self._counter)]
         nodes: list[URIRef] = []
-        for k, (target, weight) in enumerate(targets):
-            c = QUERY_NS[f"{self._counter}/{k}"]
-            nodes.append(c)
-            self.graph.add((q, GZ.candidate, c))
-            self.graph.add((c, GZ.target, target))
-            self.graph.add((c, GZ.irScore, Literal(float(weight), datatype=XSD.double)))
-        return q, nodes
-
-    def _release(self, q: URIRef, nodes: list[URIRef]) -> None:
-        for c in nodes:
-            self.graph.remove((c, None, None))
-        self.graph.remove((q, None, None))
+        try:
+            for k, (target, weight) in enumerate(targets):
+                c = QUERY_NS[f"{self._counter}/{k}"]
+                nodes.append(c)
+                self.graph.add((q, GZ.candidate, c))
+                self.graph.add((c, GZ.target, target))
+                self.graph.add((c, GZ.irScore, Literal(float(weight), datatype=XSD.double)))
+            yield q
+        finally:
+            for c in nodes:
+                self.graph.remove((c, None, None))
+            self.graph.remove((q, None, None))
 
     def expected_loss_choice(self, rows: Sequence[int], weights: Sequence[float] | None = None) -> int:
         """The row among ``rows`` with the highest weighted expected score against all of them (SPARQL).
@@ -771,11 +774,8 @@ class GazetteerKG:
             return -1
         if len(items) == 1:
             return self.uri_to_row[items[0][0]]
-        q, nodes = self._candidate_set(items)
-        try:
+        with self._candidate_set(items) as q:
             res = list(self.graph.query(self.q_medoid, initBindings={"q": q}))
-        finally:
-            self._release(q, nodes)
         return self.uri_to_row.get(res[0]["a"], -1) if res else -1
 
     def rank_streets(
@@ -786,11 +786,8 @@ class GazetteerKG:
             return [j for j, _ in streets]
         qm = MUNI_NS[quote(municipality, safe="")] if municipality else GZ.none
         qs = SETTLE_NS[quote(settlement, safe="")] if settlement else GZ.none
-        q, nodes = self._candidate_set([(self.streets[j].uri, sc) for j, sc in streets])
-        try:
+        with self._candidate_set([(self.streets[j].uri, sc) for j, sc in streets]) as q:
             res = list(self.graph.query(self.q_rank_streets, initBindings={"q": q, "qm": qm, "qs": qs}))
-        finally:
-            self._release(q, nodes)
         return [self.street_index[r["st"]] for r in res]
 
     def stats(self) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 # Results: baseline vs Pure IR vs Hybrid (IR + Knowledge Graph)
 
-Measured on 2026-12-16 at commit `23e6536` with the official metric (`geoloc.evaluate`): `s = 1` for `d ≤ 50 m`,
+Measured on 2026-12-16 at commit `23e6536` (scores re-checked after the P7 hardening at `99060fa`: unchanged) with the official metric (`geoloc.evaluate`): `s = 1` for `d ≤ 50 m`,
 linear down to `0` at `1000 m`, mean over all ids. All three systems use the same gazetteer
 (`data/processed/gazetteer.jsonl`, 14,068 records, sha256 `59713b90…`). Every number in this file was produced by
 `python -m geoloc.predict --mode <mode>` then `python -m scripts.evaluate --group slice`.
@@ -70,7 +70,10 @@ Hybrid probe sets (`python -m scripts.p5_probes`):
 | 3,000 queries | | | ~44 s wall, peak RSS 567 MB |
 | 3× gazetteer (42k records), 2,000 queries | | | ~101 s wall, peak RSS 1.35 GB |
 
-The limit is 1 h for about 2,000 queries. Image size 470 MB.
+The limit is 1 h for about 2,000 queries. Image size 478 MB (includes the backup gazetteer).
+
+Output sha256 prefixes on dev: hybrid `d3e078aa` (since P7: output coordinates rounded to 7 decimals), pure `7227c30e`,
+baseline `cb66ba48`.
 
 ## 4. How to read these numbers
 

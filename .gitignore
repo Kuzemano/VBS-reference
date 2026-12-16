@@ -28,3 +28,8 @@ tmp/
 *.pem
 *.key
 credentials*.json
+
+# README reproduction scratch dirs
+/in/
+/out/
+/out_*/

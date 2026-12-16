@@ -7,7 +7,7 @@ Each phase ends with a **gate**: measurable acceptance criteria plus a `reviewer
 |---|-------|------|-------------|-----------|--------|
 | P0 | Setup and scoring | 0.75 h | main | – | ☑ |
 | P1 | Gazetteer extraction and audit | 3.5 h | data-engineer (+ architect at start) | P0 | ☑ (user spot-check pending) |
-| P2 | Query generator and leakage-safe splits | 3.0 h | data-engineer | P1 | ☐ |
+| P2 | Query generator and leakage-safe splits | 3.0 h | data-engineer | P1 | ☑ |
 | P3 | Baseline, evaluation harness and Docker skeleton | 2.5 h | ml-engineer | P2 | ☐ |
 | P4 | Normalization and IR retrieval (**Pure IR submission**) | 3.0 h | ml-engineer (+ architect at start) | P3 | ☐ |
 | P5 | Parser, house numbers, landmarks, fallbacks (**Hybrid**) | 3.0 h | ml-engineer | P4 | ☐ |
@@ -97,6 +97,29 @@ P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates 
 - Leakage test passes: there is no overlap in target `osm_id` between train and dev, and the held-out municipality never appears in train targets.
 - K-type distribution reported. Manual reading of 50 random queries looks plausible.
 - `reviewer` pass on leakage and realism.
+
+**Status (2026-12-16): done.**
+- First reviewer pass: GATE FAIL on C1 (K4 old names that are current streets elsewhere), C2 (chain/branch POI
+  names), C3 (handmade targets were train targets). All three are fixed and the data regenerated. On rerun, the
+  reviewer's check scripts report 0 for C1, C2, C3, twins and canonical duplicates.
+- Splits:
+  - Гази Баба is held out entirely (350 dev queries).
+  - The remaining records are split by **twin group**: same street+number+municipality, plus same street+number or
+    same POI name within 50 m, merged with union-find. Duplicate objects therefore never straddle train and dev.
+  - Dev fraction is 14%, so dev has 1,500 queries at one per target.
+- Sizes: train 15,000 queries (8,237 targets); dev 1,500 (1,150 seen + 350 held-out).
+  K counts in dev: K1 280, K2 343, K3 344, K4 34, K5 234, K6 234, K7 31.
+- **Deliberate deviation (K5):** §3.2 says "објект без број", but the gazetteer has only about 391 such records.
+  K5 uses number-less targets first, then tops up with numbered targets rendered as "бб". Every K5 key row carries
+  `target_had_number`. Number-less share: train 9%, seen 23%, held-out 98%.
+- The handmade set is renamed `templated_institution` (40 queries, all dev/held-out targets). It is generated from
+  the gazetteer, not collected from the web, so it is not an independent real-world check.
+- Deterministic: byte-identical across processes. dev.jsonl sha256 `f46a5eba…`, dev_key `61b18e5d…`.
+  340 tests green, including the strict data tests (`GEOLOC_STRICT_DATA=1`).
+- Known residue (acceptable):
+  - 146 of 234 dev K5 queries name a train target as their landmark. Landmarks are on the map anyway.
+  - 4 coincident building/shop pairs.
+  - K4 (n=34) and K7 (n=31) are small and noisy.
 
 ## P3: Baseline, evaluation harness, Docker skeleton (2.5 h)
 

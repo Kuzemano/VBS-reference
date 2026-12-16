@@ -82,3 +82,86 @@ def fold_homoglyphs(text: str | None) -> str | None:
     if not text:
         return text
     return _LETTER_RUN.sub(_fold_run, text)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Cyrillic -> Latin transliteration (P2). Stdlib only; reused by P4. Two schemes (Predlog.md 3.2 rule 1).
+# ---------------------------------------------------------------------------------------------------
+
+# Official Latin scheme (Macedonian romanization): digraphs for the letters without a Latin counterpart.
+_LATIN_OFFICIAL: dict[str, str] = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "ѓ": "gj", "е": "e", "ж": "zh", "з": "z",
+    "ѕ": "dz", "и": "i", "ј": "j", "к": "k", "л": "l", "љ": "lj", "м": "m", "н": "n", "њ": "nj",
+    "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "ќ": "kj", "у": "u", "ф": "f", "х": "h",
+    "ц": "c", "ч": "ch", "џ": "dzh", "ш": "sh",
+}  # fmt: skip
+# Diacritic-free scheme as typed on a keyboard without diacritics: one ASCII letter where people drop the
+# hacek/acute (ж->z, ш->s, ч->c, ќ->k, ѓ->g); lj/nj/dz are kept as digraphs, dzh collapses to dz.
+_LATIN_PLAIN: dict[str, str] = {
+    **_LATIN_OFFICIAL,
+    "ѓ": "g",
+    "ж": "z",
+    "ќ": "k",
+    "ч": "c",
+    "џ": "dz",
+    "ш": "s",
+}
+
+
+def _strip_diacritics_char(ch: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", ch)
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return stripped or ch
+
+
+def strip_diacritics(text: str) -> str:
+    """Remove combining marks from Latin text (``Çair`` -> ``Cair``). Cyrillic is untouched."""
+    return "".join(ch if is_cyrillic_letter(ch) else _strip_diacritics_char(ch) for ch in text)
+
+
+def _transliterate(text: str, table: dict[str, str], *, strip_other: bool) -> str:
+    out: list[str] = []
+    n = len(text)
+    for i, ch in enumerate(text):
+        low = ch.lower()
+        mapped = table.get(low) if is_cyrillic_letter(ch) else None
+        if mapped is None:
+            out.append(_strip_diacritics_char(ch) if strip_other and not is_cyrillic_letter(ch) else ch)
+            continue
+        if ch == low:
+            out.append(mapped)
+        elif len(mapped) == 1:
+            out.append(mapped.upper())
+        else:
+            nxt = text[i + 1] if i + 1 < n else ""
+            # "Ж" inside an all-caps word ("ЖЕЛЕЗАРА") -> "ZH"; at the start of a normal word -> "Zh".
+            out.append(mapped.upper() if nxt.isalpha() and nxt.isupper() else mapped.capitalize())
+    return "".join(out)
+
+
+def to_latin_official(text: str | None) -> str | None:
+    """Official Latin transliteration: ж->zh, ш->sh, ч->ch, ќ->kj, ѓ->gj, џ->dzh, ѕ->dz, љ->lj, њ->nj.
+
+    Only Cyrillic letters change; digits, punctuation and Latin letters are preserved. Case is kept
+    ("Ш" -> "Sh", "ШУТО" -> "SHUTO").
+
+    >>> to_latin_official("Ѓорче Петров")
+    'Gjorche Petrov'
+    """
+    if not text:
+        return text
+    return _transliterate(text, _LATIN_OFFICIAL, strip_other=False)
+
+
+def to_latin_plain(text: str | None) -> str | None:
+    """Diacritic-free Latin: ш->s, ч->c, ж->z, ќ->k, ѓ->g, џ->dz, ѕ->dz (lj and nj are kept).
+
+    Latin letters with diacritics are also reduced to ASCII (``ë`` -> ``e``), so the result of this function
+    is a symmetric matching key for Cyrillic, official-Latin and Albanian text.
+
+    >>> to_latin_plain("Шуто Оризари")
+    'Suto Orizari'
+    """
+    if not text:
+        return text
+    return _transliterate(text, _LATIN_PLAIN, strip_other=True)

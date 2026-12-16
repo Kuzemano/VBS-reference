@@ -71,3 +71,51 @@ def test_none_and_empty(value: str | None) -> None:
 def test_idempotent() -> None:
     once = fold_homoglyphs("Cкoпje Sид")
     assert fold_homoglyphs(once) == once
+
+
+# --- transliteration (P2; reused by P4) ---------------------------------------------------------------------
+
+from geoloc.normalize import strip_diacritics, to_latin_official, to_latin_plain  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("cyr", "official", "plain"),
+    [
+        ("Ѓорче Петров", "Gjorche Petrov", "Gorce Petrov"),
+        ("Шуто Оризари", "Shuto Orizari", "Suto Orizari"),
+        ("Џамија", "Dzhamija", "Dzamija"),
+        ("Љубљанска", "Ljubljanska", "Ljubljanska"),
+        ("Ѕвезда", "Dzvezda", "Dzvezda"),
+        ("Његошева", "Njegosheva", "Njegoseva"),
+        ("Кисела Вода", "Kisela Voda", "Kisela Voda"),
+        ("Ќемал Сејфула", "Kjemal Sejfula", "Kemal Sejfula"),
+        ("Жданец", "Zhdanec", "Zdanec"),
+        ("Чаир", "Chair", "Cair"),
+        ("Скопје", "Skopje", "Skopje"),
+        ("Партизански одреди", "Partizanski odredi", "Partizanski odredi"),
+    ],
+)
+def test_transliteration_schemes(cyr: str, official: str, plain: str) -> None:
+    assert to_latin_official(cyr) == official
+    assert to_latin_plain(cyr) == plain
+
+
+def test_transliteration_preserves_case_digits_and_punctuation() -> None:
+    assert to_latin_official("ЖЕЛЕЗАРА") == "ZHELEZARA"
+    assert to_latin_official("Железара") == "Zhelezara"
+    assert to_latin_plain("ул. Илинденска 15/2, 1000 Скопје") == "ul. Ilindenska 15/2, 1000 Skopje"
+    assert to_latin_official("бр. 15А") == "br. 15A"
+
+
+def test_transliteration_leaves_latin_alone_and_handles_empty() -> None:
+    assert to_latin_official("Shkup") == "Shkup"
+    assert to_latin_official("") == ""
+    assert to_latin_plain(None) is None
+    # the plain scheme also strips Latin diacritics (Albanian/Croatian), the official one does not touch them
+    assert to_latin_plain("Çair Gjorçe Petrov") == "Cair Gjorce Petrov"
+    assert to_latin_official("Çair") == "Çair"
+
+
+def test_strip_diacritics() -> None:
+    assert strip_diacritics("Nëna Terezë, Çair") == "Nena Tereze, Cair"
+    assert strip_diacritics("Скопје") == "Скопје"

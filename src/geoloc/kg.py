@@ -113,18 +113,35 @@ register_functions()
 # ---------------------------------------------------------------------------------------------------
 # Building the graph
 # ---------------------------------------------------------------------------------------------------
-def street_key(rec: dict[str, Any]) -> str:
-    """Normalised street name of a record, type words removed (the identity of a street)."""
-    names = rec.get("names")
-    nm = names.get("name") if isinstance(names, dict) else None
-    street = rec.get("street")
-    if rec.get("kind") == "street":
-        street = street or nm
-    return " ".join(t for t in analyze(street if isinstance(street, str) else "") if t not in TYPE_WORDS)
+def _norm(text: str) -> str:
+    """Normalised street text: analyzer tokens without the street-type words."""
+    return " ".join(t for t in analyze(text) if t not in TYPE_WORDS)
 
 
 def _s(value: Any) -> str:
     return value.strip() if isinstance(value, str) and value.strip() else ""
+
+
+def _names(rec: dict[str, Any]) -> dict[str, Any]:
+    names = rec.get("names")
+    return names if isinstance(names, dict) else {}
+
+
+def street_key(rec: dict[str, Any]) -> str:
+    """Normalised street name of a record, type words removed (the identity of a street)."""
+    street = rec.get("street")
+    if rec.get("kind") == "street":
+        street = street or _names(rec).get("name")
+    return _norm(street if isinstance(street, str) else "")
+
+
+def _add_aliases(slot: dict[str, str], names: dict[str, Any], key: str) -> None:
+    """Every non-primary name (``old_name``, ``name:sq``, ...) as an alias of the street ``key``."""
+    for k in sorted(names):
+        if k != "name" and _s(names[k]):
+            alias = _norm(names[k])
+            if alias and alias != key:
+                slot.setdefault(alias, names[k])
 
 
 STREET_GAP_M = (
@@ -180,15 +197,10 @@ def _alias_carriers(
     for sk in sorted(members):
         by_key.setdefault((sk[0], sk[1]), []).append(sk)
     for i, rec in enumerate(records):
-        names = rec.get("names")
-        if (
-            i in street_of_row
-            or rec.get("kind") == "address"
-            or not isinstance(names, dict)
-            or not _s(names.get("name"))
-        ):
+        names = _names(rec)
+        if i in street_of_row or rec.get("kind") == "address" or not _s(names.get("name")):
             continue
-        key = " ".join(t for t in analyze(names["name"]) if t not in TYPE_WORDS)
+        key = _norm(names["name"])
         cands = by_key.get((key, _s(rec.get("settlement"))))
         if not key or not cands:
             continue
@@ -200,13 +212,8 @@ def _alias_carriers(
             for sk in cands
         }
         best = min(cands, key=lambda sk: (gaps[sk], sk))
-        if gaps[best] > STREET_GAP_M:
-            continue
-        for k in sorted(names):
-            if k != "name" and _s(names[k]):
-                ak = " ".join(t for t in analyze(names[k]) if t not in TYPE_WORDS)
-                if ak and ak != key:
-                    street_alias[best].setdefault(ak, names[k])
+        if gaps[best] <= STREET_GAP_M:
+            _add_aliases(street_alias[best], names, key)
 
 
 def _wkt(lat: float, lon: float) -> Literal:
@@ -248,14 +255,9 @@ def build_graph(records: Sequence[dict[str, Any]]) -> Graph:
             for i in comp:
                 rec = records[i]
                 street_of_row[i] = sk
-                street_label.setdefault(sk, _s(rec.get("street")) or _s((rec.get("names") or {}).get("name")))
+                street_label.setdefault(sk, _s(rec.get("street")) or _s(_names(rec).get("name")))
                 if rec.get("kind") == "street":
-                    names = rec.get("names") if isinstance(rec.get("names"), dict) else {}
-                    for k in sorted(names):
-                        if k != "name" and _s(names[k]):
-                            ak = " ".join(t for t in analyze(names[k]) if t not in TYPE_WORDS)
-                            if ak and ak != key:
-                                slot.setdefault(ak, names[k])
+                    _add_aliases(slot, _names(rec), key)
     _alias_carriers(records, street_of_row, street_alias)
     for m in sorted(munis):
         u = MUNI_NS[quote(m, safe="")]
@@ -301,7 +303,7 @@ def build_graph(records: Sequence[dict[str, Any]]) -> Graph:
             add((u, GZ.inMunicipality, MUNI_NS[quote(muni, safe="")]))
         if settle:
             add((u, GZ.inSettlement, SETTLE_NS[quote(settle, safe="")]))
-        names = rec.get("names") if isinstance(rec.get("names"), dict) else {}
+        names = _names(rec)
         norm_seen: set[str] = set()
         if _s(names.get("name")) and kind != "street":
             add((u, GZ.name, Literal(names["name"])))
@@ -410,32 +412,9 @@ class GazetteerKG:
         """Load ``ttl_path`` when it exists and uses this vocabulary, else build from ``records``."""
         note = ""
         if ttl_path is not None:
-            g: Graph | None = None
-            try:
-                if not ttl_path.is_file():
-                    note = f"{ttl_path} not found"
-                elif ttl_path.stat().st_size > MAX_TTL_BYTES:
-                    mb, limit = ttl_path.stat().st_size >> 20, MAX_TTL_BYTES >> 20
-                    note = f"{ttl_path} is {mb} MB, over the {limit} MB limit"
-                else:
-                    reason = _prefix_scan(ttl_path)
-                    if reason:
-                        note = f"{ttl_path} skipped before parsing: {reason}"
-                    else:
-                        t = time.perf_counter()
-                        g = Graph()
-                        g.parse(str(ttl_path), format="turtle")
-                        reason = _compatible(g, records)
-                        if not reason:
-                            kg = cls(g, records, "ttl", f"loaded {ttl_path} ({len(g)} triples)")
-                            kg.timings["build_s"] = time.perf_counter() - t
-                            log.info("KG: %s in %.1f s", kg.note, kg.timings["build_s"])
-                            return kg
-                        note = f"{ttl_path} parsed but not usable: {reason}"
-            except Exception as exc:  # noqa: BLE001 - a broken .ttl must never stop the run
-                note = f"{ttl_path} could not be used ({type(exc).__name__}: {str(exc)[:120]})"
-            finally:
-                del g  # the rejected graph is not kept while the jsonl graph is built
+            kg, note = cls._from_ttl(records, ttl_path)
+            if kg is not None:
+                return kg
             log.log(
                 logging.INFO if "not found" in note else logging.WARNING,
                 "KG: %s; building the graph from gazetteer.jsonl instead",
@@ -450,6 +429,31 @@ class GazetteerKG:
         )
         return kg
 
+    @classmethod
+    def _from_ttl(cls, records: Sequence[dict[str, Any]], ttl_path: Path) -> tuple[GazetteerKG | None, str]:
+        """``(kg, "")`` for a usable organiser ``.ttl``, else ``(None, reason)``. Never raises."""
+        try:
+            if not ttl_path.is_file():
+                return None, f"{ttl_path} not found"
+            size = ttl_path.stat().st_size
+            if size > MAX_TTL_BYTES:
+                return None, f"{ttl_path} is {size >> 20} MB, over the {MAX_TTL_BYTES >> 20} MB limit"
+            reason = _prefix_scan(ttl_path)
+            if reason:
+                return None, f"{ttl_path} skipped before parsing: {reason}"
+            t = time.perf_counter()
+            g = Graph()
+            g.parse(str(ttl_path), format="turtle")
+            reason = _compatible(g, records)
+            if reason:
+                return None, f"{ttl_path} parsed but not usable: {reason}"
+            kg = cls(g, records, "ttl", f"loaded {ttl_path} ({len(g)} triples)")
+            kg.timings["build_s"] = time.perf_counter() - t
+            log.info("KG: %s in %.1f s", kg.note, kg.timings["build_s"])
+            return kg, ""
+        except Exception as exc:  # noqa: BLE001 - a broken .ttl must never stop the run
+            return None, f"{ttl_path} could not be used ({type(exc).__name__}: {str(exc)[:120]})"
+
     # ------------------------------------------------------------------------------------------
     def _prepare(self) -> None:
         def pq(*parts: str):
@@ -463,10 +467,9 @@ class GazetteerKG:
         same_side = "?o gz:onStreet ?street ; gz:houseNum ?num ; gz:houseParity ?p ; gz:houseSuffix ?suf ;"
         point = "gz:lat ?lat ; gz:lon ?lon"
         avg = "SELECT (AVG(?lat) AS ?alat) (AVG(?lon) AS ?alon) (COUNT(?o) AS ?n)"
-        self.q_exact = pq("SELECT ?o ?lat ?lon ?num ?suf WHERE {", number, "} ORDER BY ?o")
-        self.q_samenum = pq("SELECT ?o ?lat ?lon ?num ?suf WHERE {", number, "} ORDER BY ?suf ?o")
-        self.q_exact_key = pq("SELECT ?o ?street ?lat ?lon ?num ?suf WHERE {", by_key, point, "} ORDER BY ?o")
-        self.q_samenum_key = pq(
+        # the suffix is optional: bound, only that suffix matches; unbound, any suffix does
+        self.q_number = pq("SELECT ?o ?lat ?lon ?num ?suf WHERE {", number, "} ORDER BY ?suf ?o")
+        self.q_number_key = pq(
             "SELECT ?o ?street ?lat ?lon ?num ?suf WHERE {", by_key, point, "} ORDER BY ?suf ?o"
         )
         self.q_lower = pq(
@@ -596,32 +599,25 @@ class GazetteerKG:
     # ------------------------------------------------------------------------------------------
     # Prepared-query wrappers
     # ------------------------------------------------------------------------------------------
-    def _rows(self, query: Any, bindings: dict[str, Any]) -> list[Row]:
-        out: list[Row] = []
-        for r in self.graph.query(query, initBindings=bindings):
-            d = r.asdict()
-            i = self.uri_to_row.get(d["o"], -1)
-            out.append(
-                Row(
-                    i,
-                    float(d["lat"]),
-                    float(d["lon"]),
-                    int(d["num"]) if "num" in d else 0,
-                    str(d["suf"]) if "suf" in d else "",
-                )
-            )
-        return out
+    def _row_of(self, d: dict[str, Any]) -> Row:
+        """A :class:`Row` from one SPARQL result row (``num`` / ``suf`` only when the query selects them)."""
+        return Row(
+            self.uri_to_row.get(d["o"], -1),
+            float(d["lat"]),
+            float(d["lon"]),
+            int(d["num"]) if "num" in d else 0,
+            str(d["suf"]) if "suf" in d else "",
+        )
 
-    def street_uri(self, j: int) -> URIRef:
-        return self.streets[j].uri
+    def _rows(self, query: Any, bindings: dict[str, Any]) -> list[Row]:
+        return [self._row_of(r.asdict()) for r in self.graph.query(query, initBindings=bindings)]
 
     def objects_with_number(self, street: int, num: int, suffix: str | None = None) -> list[Row]:
         """Objects on ``street`` with house number ``num`` (and ``suffix`` when given)."""
         b: dict[str, Any] = {"street": self.streets[street].uri, "num": Literal(num, datatype=XSD.integer)}
-        if suffix is None:
-            return self._rows(self.q_samenum, b)
-        b["suf"] = Literal(suffix)
-        return self._rows(self.q_exact, b)
+        if suffix is not None:
+            b["suf"] = Literal(suffix)
+        return self._rows(self.q_number, b)
 
     def objects_with_number_on_key(
         self, key: str, num: int, suffix: str | None = None
@@ -635,21 +631,11 @@ class GazetteerKG:
         if suffix is not None:
             b["suf"] = Literal(suffix)
         out: list[tuple[int, Row]] = []
-        for r in self.graph.query(
-            self.q_exact_key if suffix is not None else self.q_samenum_key, initBindings=b
-        ):
+        for r in self.graph.query(self.q_number_key, initBindings=b):
             d = r.asdict()
             j = self.street_index.get(d["street"])
-            if j is None:
-                continue
-            row = Row(
-                self.uri_to_row.get(d["o"], -1),
-                float(d["lat"]),
-                float(d["lon"]),
-                int(d["num"]),
-                str(d["suf"]),
-            )
-            out.append((j, row))
+            if j is not None:
+                out.append((j, self._row_of(d)))
         return out
 
     def neighbour(self, street: int, num: int, *, lower: bool) -> Row | None:
@@ -679,15 +665,14 @@ class GazetteerKG:
         key = ("street-centroid", street)
         if key in self._cache:
             return self._cache[key]
-        res: Row | None = None
-        avg = list(self.graph.query(self.q_street_avg, initBindings={"street": self.streets[street].uri}))
-        if avg and avg[0]["alat"] is not None and int(avg[0]["n"]) > 0:
-            cw = _wkt(float(avg[0]["alat"]), float(avg[0]["alon"]))
-            rows = self._rows(self.q_street_nearest, {"street": self.streets[street].uri, "cw": cw})
-            res = rows[0] if rows else None
+        bind = {"street": self.streets[street].uri}
+        avg = next(iter(self.graph.query(self.q_street_avg, initBindings=bind)))  # an aggregate: one row
+        if avg["alat"] is not None and int(avg["n"]) > 0:
+            centroid = _wkt(float(avg["alat"]), float(avg["alon"]))
+            rows = self._rows(self.q_street_nearest, {**bind, "cw": centroid})
         else:
-            rows = self._rows(self.q_street_members, {"street": self.streets[street].uri})
-            res = rows[0] if rows else None
+            rows = self._rows(self.q_street_members, bind)
+        res = rows[0] if rows else None
         self._cache[key] = res
         return res
 

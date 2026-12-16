@@ -29,3 +29,8 @@ out_*/
 *.pem
 *.key
 credentials*.json
+
+# test-only data and secrets: never in an image
+data/real/
+secret/
+release/

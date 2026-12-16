@@ -1,0 +1,12 @@
+# Default: normalize all text files to LF (Linux container target); binaries detected automatically
+* text=auto eol=lf
+# Keep Claude Code config and docs with LF endings (frontmatter parsing is sensitive)
+.claude/** text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.pbf binary
+*.jsonl text eol=lf
+*.toml text eol=lf
+*.txt text eol=lf

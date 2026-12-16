@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Generated data and artifacts (rebuilt with one command each)
+data/processed/
+data/queries/
+artifacts/
+out/
+tmp/
+
+# Local Claude Code settings (may contain machine-specific permissions)
+.claude/settings.local.json
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+credentials*.json

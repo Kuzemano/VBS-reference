@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geoloc"
+version = "0.1.0"
+description = "Najdi ja adresata: geolocate messy Macedonian addresses in the City of Skopje (IR-first)."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+# Licence: derived OSM data is ODbL 1.0, "(c) OpenStreetMap contributors" (see README).
+# Inference (runtime / Docker) dependencies only. Keep this list minimal.
+# Exact pins live in requirements.txt.
+dependencies = [
+    "numpy>=2.5",
+    "scipy>=1.18",
+    "scikit-learn>=1.10",
+    "rapidfuzz>=3.14",
+]
+
+[project.optional-dependencies]
+# Build-time and development tools. pyosmium + shapely are used only to build the gazetteer.
+dev = [
+    "osmium>=4.4",
+    "shapely>=2.2",
+    "pytest>=9.2",
+    "ruff>=0.17",
+]
+# LightGBM is deferred to Phase 6 (conditional reranker); add `rank = ["lightgbm"]` only if P6 goes ahead.
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+src = ["src", "scripts", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["geoloc", "scripts"]

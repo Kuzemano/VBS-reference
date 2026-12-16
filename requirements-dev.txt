@@ -1,0 +1,8 @@
+# Development + build-time dependencies, pinned. Mirrors [project.optional-dependencies].dev.
+# pyosmium and shapely are needed only to build the gazetteer, never at inference.
+-r requirements.txt
+osmium==4.4.0
+shapely==2.2.0
+pytest==9.2.0
+ruff==0.17.7
+# lightgbm: deferred to Phase 6 (conditional reranker).

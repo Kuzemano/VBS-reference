@@ -1,0 +1,151 @@
+# Phases
+
+The ordered implementation plan. Total budget is about **22 h**. Architecture is in `IMPLEMENTATION_PLAN.md`.
+Each phase ends with a **gate**: measurable acceptance criteria plus a `reviewer` pass. Update the status column as work lands.
+
+| # | Phase | Est. | Owner agent | Depends on | Status |
+|---|-------|------|-------------|-----------|--------|
+| P0 | Setup and scoring | 0.75 h | main | – | ☑ |
+| P1 | Gazetteer extraction and audit | 3.5 h | data-engineer (+ architect at start) | P0 | ☐ |
+| P2 | Query generator and leakage-safe splits | 3.0 h | data-engineer | P1 | ☐ |
+| P3 | Baseline, evaluation harness and Docker skeleton | 2.5 h | ml-engineer | P2 | ☐ |
+| P4 | Normalization and IR retrieval (**Pure IR submission**) | 3.0 h | ml-engineer (+ architect at start) | P3 | ☐ |
+| P5 | Parser, house numbers, landmarks, fallbacks (**Hybrid**) | 3.0 h | ml-engineer | P4 | ☐ |
+| P6 | LightGBM reranker (*conditional*) | 2.0 h | ml-engineer (+ architect go/no-go) | P5 | ☐ |
+| P7 | Competition hardening and final Docker | 1.5 h | main + reviewer | P5 (P6 if kept) | ☐ |
+| P8 | Error analysis, docs, buffer | 2.75 h | main + reviewer | P7 | ☐ |
+| | **Total** | **22 h** | | | |
+
+Milestones: **M1** valid baseline container by about hour 10 (end of P3). **M2** Pure IR submission by about hour 13 (P4).
+**M3** Hybrid submission by about hour 16 (P5). Anything after M3 is improvement and polish.
+
+Cut order if behind schedule: drop P6 first, then shrink P8, then cut K4 and K7 extras in P5. Never cut P7.
+
+---
+
+## P0: Setup and scoring (0.75 h)
+
+**Tasks**
+- Create the package layout from `CLAUDE.md`, `pyproject.toml` (src layout), `requirements.txt` (inference) and
+  `requirements-dev.txt` (+ `osmium`, `pytest`, `ruff`, `lightgbm`). Install them and verify that `import osmium` works on Windows/Python 3.13.
+- `.gitignore` for `data/processed/`, `data/queries/`, `artifacts/`, caches.
+- `geoloc/io.py` (jsonl read/write, UTF-8) and `geoloc/evaluate.py` with the official metric **first**.
+- `experiments/EXPERIMENTS.md` with a header template.
+
+**Gate**
+- `pytest -q` is green. The metric test reproduces the spec's worked example (80 m → 0.968, 1.4 km → 0, ≤50 m → 1),
+  and a missing prediction counts as 0.
+
+**Status (2026-12-16): done.** 81 tests green, ruff clean, reviewer GATE PASS (follow-ups I1–I5, M1–M9 fixed).
+Deliberate exception: `lightgbm` is **not** in `requirements-dev.txt`; it is deferred to P6 and installed only if the
+P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates = 0) are documented in `geoloc/evaluate.py`.
+
+## P1: Gazetteer extraction and audit (3.5 h)
+
+**Tasks**
+- `architect`: confirm the boundary strategy (which `admin_level`s hold City of Skopje and the municipalities) and the
+  settlement assignment before coding.
+- Pass 1: boundary relations, then shapely multipolygons for Град Скопје + 10 municipalities.
+- Pass 2: addresses, POIs, streets, places, each with a point (node or way-node average), all name/addr tags kept,
+  municipality + settlement assigned by point-in-polygon.
+- Homoglyph folding of derived fields (keep raw tags). House numbers stay strings.
+- Write `data/processed/gazetteer.jsonl` (exact §3.1 schema, plus an `extra`/`tags` field if useful) and `reports/gazetteer_stats.md`:
+  counts per kind × municipality, `old_name` / `name:sq` counts, records missing street/number/settlement, duplicates.
+
+**Gate**
+- Deterministic: two runs give byte-identical output.
+- Counts are consistent with `Predlog.md` §3.5 (bbox: ~9.3k house numbers, ~3.5k POIs, ~1.5k street names, 40 `old_name`,
+  22 `name:sq` streets). Any large deviation is explained.
+- 100% of records lie inside the City of Skopje polygon and have a municipality.
+- Spot-check 10 random records against openstreetmap.org (manual, user, ~10 min).
+- `reviewer` pass on tag handling and coordinates.
+
+## P2: Query generator and leakage-safe splits (3.0 h)
+
+**Tasks**
+- Split first: hold out 1 municipality (for the dev "unseen municipality" slice), then split the remaining targets by `osm_id` into train/dev. Fixed seed.
+- Implement K1–K7 per §3.2: two transliteration schemes, abbreviations (`ул./бул./бр.`), 1–2 char typos, dropped parts,
+  `old_name` (K4), `бб` + landmark ≤150 m unique in settlement + random preposition (K5), POI + place (K6), `name:sq` + `Rr./nr./Shkup` (K7).
+- Ambiguity filter (another match more than 200 m away, so drop the query).
+- Write `data/queries/{train,dev}.jsonl` (id, text only) and `{train,dev}_key.jsonl` (id, lat, lon, osm_id, ktype, edits, municipality).
+- Hand-write 30–50 "realistic" queries in the style of institution websites (`data/queries/handmade.jsonl`) as a sanity set. *(User input helps here.)*
+
+**Gate**
+- Leakage test passes: there is no overlap in target `osm_id` between train and dev, and the held-out municipality never appears in train targets.
+- K-type distribution reported. Manual reading of 50 random queries looks plausible.
+- `reviewer` pass on leakage and realism.
+
+## P3: Baseline, evaluation harness, Docker skeleton (2.5 h)
+
+**Tasks**
+- `geoloc/predict.py` CLI: `--input`, `--output`, `--mode`. It reads the queries plus the provided gazetteer and writes a line for every id.
+- Reference baseline (§4.1 of the proposal): lowercase, diacritic-free Latin, strip `ул/бул/бр/улица`/punctuation, BM25 over the
+  concatenated record text, top-1. BM25 is implemented on scipy sparse matrices.
+- `scripts/evaluate.py`: overall score, Acc@50/100/500, median d, per-K, held-out-municipality slice, recall@k, runtime. Appends results to `EXPERIMENTS.md`.
+- Minimal `Dockerfile`. Build it and run it with `--network none --cpus 4 --memory 16g` on the dev set.
+
+**Gate (M1)**
+- Baseline dev score recorded with per-K breakdown. This number is the reference `b` everything else must beat.
+- Output contract enforced by `predict.py` itself: the output ids equal the input ids exactly (same JSON type, same order,
+  no duplicates), every line has finite in-range coordinates, and any id that can't be placed gets the city-centre fallback.
+- The container produces byte-identical predictions to a local run.
+
+## P4: Normalization and IR retrieval, Pure IR submission (3.0 h)
+
+**Tasks**
+- `architect`: review the retrieval design (fields, scorers, fusion) against baseline errors.
+- Full `normalize.py`: homoglyph folding, Cyrillic → Latin, digraph collapse, diacritics, structural-token marking, municipality alias table (MK/Latin/SQ).
+  Unit tests for every rule.
+- Field-aware documents with aliases (`old_name`, `alt_name`, `name:sq`, `name:en`), field-weighted BM25 + char 3–4-gram TF-IDF, fusion tuned on dev.
+- Report candidate recall@1/10/50 per K.
+
+**Gate (M2)**
+- Dev score clearly above baseline, and no K-type worse than baseline.
+- Recall@50 reported (this sets the ceiling for P5/P6).
+- `--mode pure` uses only IR ranking (checked by `reviewer` against the Pure-phase rule).
+
+## P5: Parser, house numbers, landmarks, fallbacks, Hybrid (3.0 h)
+
+**Tasks**
+- Rule-based parser (number formats, `бб`, landmark after `до/кај/спроти/зад`, place mentions, street remainder). Unit tests from real-looking examples.
+- Resolution: exact street+number match, then same-street interpolation / nearest number, then landmark logic (K5), then soft place boost,
+  then fallback chain. Distance-aware tie-breaking among near-tied candidates.
+- Error analysis of the 50 worst dev queries before and after.
+
+**Gate (M3)**
+- Hybrid dev score > Pure IR dev score. Improvement on K1/K2/K5 is visible in the per-K table.
+- No regression on the held-out-municipality slice or the handmade set.
+- `reviewer` pass.
+
+## P6: LightGBM reranker, conditional (2.0 h)
+
+**Go/no-go (architect):** proceed only if recall@50 − top-1 accuracy is still large (e.g. > 10 points) after P5.
+
+**Tasks**
+- Generate candidates for train queries, build features (§4.6 of the plan), train `lambdarank` with grouped CV by target, and save the model to `artifacts/`.
+- Plug it into `--mode hybrid` behind a flag.
+
+**Gate**
+- ≥ +0.01 dev score over P5, with no loss on the held-out-municipality slice. Otherwise disable it and record why.
+
+## P7: Competition hardening and final Docker (1.5 h)
+
+**Tasks**
+- Robustness tests: empty text, malformed JSON line, duplicate ids, unknown characters, gazetteer records with missing fields, empty queries file.
+- Per-query exception guard with a fallback, so every id always gets a valid line. Coordinates are validated (finite, in range).
+- Runtime and memory check on 2,000+ queries inside the container (`--cpus 4 --memory 16g`). Record time per query.
+- Pin dependency versions. Image size check. Deterministic output across two runs.
+- `reviewer`: full competition-readiness review.
+
+**Gate**
+- All robustness tests pass. Runtime well below 1 h (target < 5 min). Image < 2 GB. Reviewer reports no critical issues.
+
+## P8: Error analysis, documentation, buffer (2.75 h)
+
+**Tasks**
+- Final results table (baseline vs Pure vs Hybrid, per K, held-out slice, handmade set) in `reports/results.md`.
+- `README.md`: how to build, run and reproduce, with ODbL attribution.
+- Remaining time goes to the highest-value fix from the error analysis. If we are also the publisher: `gazetteer.ttl` + DCAT-AP metadata.
+
+**Gate**
+- A fresh clone, following the README, reproduces the final dev score.

@@ -100,6 +100,10 @@ P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates 
 
 ## P3: Baseline, evaluation harness, Docker skeleton (2.5 h)
 
+> **Deliberate exception (2026-12-16):** the query-independent parts of P3 (`predict.py` CLI with the output contract,
+> BM25 baseline, Dockerfile, container smoke test) start in parallel with P2 to get a valid container early.
+> They touch no P2 files. The dev-set evaluation and the M1 gate wait for the P2 gate.
+
 **Tasks**
 - `geoloc/predict.py` CLI: `--input`, `--output`, `--mode`. It reads the queries plus the provided gazetteer and writes a line for every id.
 - Reference baseline (§4.1 of the proposal): lowercase, diacritic-free Latin, strip `ул/бул/бр/улица`/punctuation, BM25 over the

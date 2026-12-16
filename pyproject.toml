@@ -35,6 +35,9 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 addopts = "-q"
+markers = [
+    "slow: builds the gazetteer from the full PBF (about 1-2 minutes); deselect with -m \"not slow\"",
+]
 
 [tool.ruff]
 line-length = 110

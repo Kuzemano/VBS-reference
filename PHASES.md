@@ -6,7 +6,7 @@ Each phase ends with a **gate**: measurable acceptance criteria plus a `reviewer
 | # | Phase | Est. | Owner agent | Depends on | Status |
 |---|-------|------|-------------|-----------|--------|
 | P0 | Setup and scoring | 0.75 h | main | – | ☑ |
-| P1 | Gazetteer extraction and audit | 3.5 h | data-engineer (+ architect at start) | P0 | ☐ |
+| P1 | Gazetteer extraction and audit | 3.5 h | data-engineer (+ architect at start) | P0 | ☑ (user spot-check pending) |
 | P2 | Query generator and leakage-safe splits | 3.0 h | data-engineer | P1 | ☐ |
 | P3 | Baseline, evaluation harness and Docker skeleton | 2.5 h | ml-engineer | P2 | ☐ |
 | P4 | Normalization and IR retrieval (**Pure IR submission**) | 3.0 h | ml-engineer (+ architect at start) | P3 | ☐ |
@@ -59,6 +59,29 @@ P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates 
 - 100% of records lie inside the City of Skopje polygon and have a municipality.
 - Spot-check 10 random records against openstreetmap.org (manual, user, ~10 min).
 - `reviewer` pass on tag handling and coordinates.
+
+**Status (2026-12-16): done; one manual item pending.**
+- Design: `reports/p1_extraction_design.md`. Audit: `reports/gazetteer_stats.md`.
+- Output: 14,068 records (address 8,199, poi 3,867, street 1,729, place 273). `gazetteer.jsonl` sha256 `59713b90…`,
+  byte-identical across processes. Build time about 80 s.
+- Counts vs §3.5: city counts are slightly higher than the §3.5 bbox counts. The city polygon reaches beyond the bbox,
+  and `tourism` POIs are included per §3.1; both are explained in the report.
+- 100% of records are inside rel 2439740 with a municipality and a settlement. 136 tests green (incl. 12 slow).
+- Reviewer: GATE PASS, conditional on I1. I1 (street split by a homoglyph variant) is fixed. I3 (folding per letter
+  run, safe for queries like "ул.Skopska") is fixed.
+- **Deliberate exception:** the manual openstreetmap.org spot-check (user, about 10 min) has not happened yet.
+  The reviewer independently re-read all 14,069 pre-fix records from the raw PBF (tags, coordinates within 0.2 m,
+  municipality and settlement by its own point-in-polygon) and found no errors. Spot-check list:
+  `reports/gazetteer_spotcheck.md`, plus the reviewer's flagged records: way/241986936 (centroid 517 m off the street),
+  way/32905494 (Радишанска), way/172009787 (3.3 km spread), Крсте Асенов 6 (way/467467877 vs way/1356003843,
+  10.9 km apart), Булевар Мајка Тереза 5 (way/175912104 vs way/374138290), node/8188519796 ("ЈЕS Pasta").
+- Carried forward:
+  - P2: limit K1–K3 targets to sane housenumbers (drop `бб`, `00` and free-text values) and require both street and
+    number. Apply the 200 m ambiguity filter to the 94 far-apart duplicate keys. Hold out a mid-size municipality.
+  - P4: K7 alias table for the 5 municipalities without `name:sq`. Runtime indexes schema fields only (no `tags`
+    or `members`).
+  - P5: the street fallback must use the street's geometry, not only its mean point. 9 street points lie outside
+    their record's municipality, and 49 lie more than 100 m from the line.
 
 ## P2: Query generator and leakage-safe splits (3.0 h)
 

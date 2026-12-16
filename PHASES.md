@@ -11,8 +11,8 @@ Each phase ends with a **gate**: measurable acceptance criteria plus a `reviewer
 | P3 | Baseline, evaluation harness and Docker skeleton | 2.5 h | ml-engineer | P2 | ☑ (M1) |
 | P4 | Normalization and IR retrieval (**Pure IR submission**) | 3.0 h | ml-engineer (+ architect at start) | P3 | ☑ (M2) |
 | P5 | Parser, house numbers, landmarks, fallbacks (**Hybrid**) | 3.0 h | ml-engineer | P4 | ☑ (M3) |
-| P6 | LightGBM reranker (*conditional*) | 2.0 h | ml-engineer (+ architect go/no-go) | P5 | ☐ |
-| P7 | Competition hardening and final Docker | 1.5 h | main + reviewer | P5 (P6 if kept) | ☐ |
+| P6 | LightGBM reranker (*conditional*) | 2.0 h | ml-engineer (+ architect go/no-go) | P5 | skipped (pending user) |
+| P7 | Competition hardening and final Docker | 1.5 h | main + reviewer | P5 (P6 if kept) | ☑ |
 | P8 | Error analysis, docs, buffer | 2.75 h | main + reviewer | P7 | ☐ |
 | | **Total** | **22 h** | | | |
 
@@ -241,6 +241,10 @@ P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates 
 **Gate**
 - ≥ +0.01 dev score over P5, with no loss on the held-out-municipality slice. Otherwise disable it and record why.
 
+**Status (2026-12-16): skipped for now.** The user chose Hybrid = IR + Knowledge Graph over the "IR + KG +
+traditional ML" option, and the cut order drops P6 first. Asked the user to confirm; no answer yet, so per the
+autonomy instruction we went on to P7. It can still be evaluated later (dev recall@50 0.997 vs top-1 0.915).
+
 ## P7: Competition hardening and final Docker (1.5 h)
 
 **Tasks**
@@ -252,6 +256,20 @@ P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates 
 
 **Gate**
 - All robustness tests pass. Runtime well below 1 h (target < 5 min). Image < 2 GB. Reviewer reports no critical issues.
+
+**Status (2026-12-16): done.** Commit 99060fa. Reviewer readiness review: PASS WITH CONDITIONS, no critical findings.
+Conditions F1–F4 fixed and verified by the main session:
+- F1 surrogate id `q\ud800x` → all rows, exit 0; atomic write; provisional file (centre rows, then the pure answer)
+  before the KG build.
+- F2 relabelled kinds give byte-identical output.
+- F3 no gazetteer → baked backup (sha 59713b90…, built from the SHA-checked PBF in the image) → dev 0.9926.
+- F4 `--build-arg MODE=pure` image → 7227c30e.
+- Hostile input set: 1,522/1,522 recoverable ids, all valid, exit 0. 3,000 queries in the container ≈ 39 s, peak
+  RSS 524 MB; 3× gazetteer ≈ 101 s, 1.35 GB. Image 478 MB. Clean `--no-cache` build 90 s. Output identical across
+  runs, hash seeds and CPU/memory limits. 642 fast tests (strict data), ruff clean.
+- Hybrid dev sha is now `d3e078aa…` (coordinates rounded to 7 decimals; scores unchanged).
+- Open for P8: README build/run/reproduce section (F5); grey-area list for the write-up (reviewer list: P1–P5 for
+  Pure, H1–H11 for Hybrid); final reviewer pass before submission.
 
 ## P8: Error analysis, documentation, buffer (2.75 h)
 

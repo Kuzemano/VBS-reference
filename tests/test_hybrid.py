@@ -14,6 +14,8 @@ from geoloc.io import write_jsonl
 from geoloc.kg import GazetteerKG
 from geoloc.retrieval.pure import PureRetriever
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 @pytest.fixture(scope="module")
 def hr(synth) -> HybridResolver:
@@ -65,7 +67,9 @@ def test_never_jumps_to_another_street_that_has_the_exact_number(hr, synth) -> N
 def test_number_beyond_the_ends_takes_the_nearest(hr) -> None:
     r = _at(hr, "Илинденска 100")
     assert (r.osm_id, r.detail) == ("node/114", "nearest")
-    assert _at(hr, "Илинденска 0 1").route in {"address", "general"}
+    # "0 1" reads as one phone-like number, so the query has no house number: the street itself, general route
+    street_only = _at(hr, "Илинденска 0 1")
+    assert street_only.route == "general" and 42.0 <= street_only.lat <= 42.0075
 
 
 def test_typo_in_the_street_still_finds_the_exact_number(hr) -> None:
@@ -175,9 +179,8 @@ def test_resolution_is_deterministic(hr) -> None:
 def test_odd_queries_never_raise(hr) -> None:
     for q in ["", "   ", "бб", "12", "до", ",,,", "x" * 3000, "\x00\x01", "ул. 0 бр. 0", "до до до"]:
         res = hr.resolve_all([q])[0]
-        assert not isinstance(res, Exception) or True
-        if not isinstance(res, Exception):
-            assert -90 <= res.lat <= 90 and -180 <= res.lon <= 180
+        assert not isinstance(res, Exception), (q[:20], res)
+        assert -90 <= res.lat <= 90 and -180 <= res.lon <= 180
 
 
 # ---------------------------------------------------------------------------------------------
@@ -326,3 +329,133 @@ def test_a_query_that_is_only_a_place_name_gets_the_place_record(hr) -> None:
     assert _at(hr, "Opština Karpoš").route in {"place", "fallback"}
     r2 = _at(hr, "Гоце Делчев")
     assert (r2.route, r2.osm_id) == ("place", "node/702")
+
+
+# ---------------------------------------------------------------------------------------------
+# P5 review fixes
+# ---------------------------------------------------------------------------------------------
+PREP_POIS = [
+    ("node/901", "Кај Џино", "Центар", 42.011, 21.401),
+    ("node/902", "Жичница до Милениумски крст - Водно", "Карпош", 41.975, 21.395),
+    ("node/903", "Kaj Tetka Lile", "Аеродром", 41.98, 21.47),
+    ("node/904", "Кај чичо 2", "Карпош", 42.012, 21.372),
+    ("node/905", "Холидеј Ин до Меѓународен аеродром Скопје", "Центар", 41.99, 21.435),
+]
+
+
+@pytest.fixture(scope="module")
+def prep_hr(synth) -> HybridResolver:
+    from tests.conftest import make_rec
+
+    pois = [make_rec(i, kind="poi", name=n, muni=m, lat=la, lon=lo) for i, n, m, la, lo in PREP_POIS]
+    return HybridResolver.build([*synth, *pois])
+
+
+@pytest.mark.parametrize("with_muni", [False, True])
+def test_poi_names_containing_a_preposition_are_not_landmark_queries(prep_hr, with_muni) -> None:
+    for oid, name, muni, *_ in PREP_POIS:
+        q = f"{name}, {muni}" if with_muni else name
+        r = prep_hr.resolve_all([q])[0]
+        assert not isinstance(r, Exception)
+        assert (r.route, r.osm_id) == ("general", oid), (q, r)
+
+
+def test_a_real_landmark_query_still_uses_the_landmark_route_when_the_street_is_named(prep_hr) -> None:
+    assert prep_hr.resolve_all(["Партизанска, до Рамстор"])[0].route == "landmark"  # no бб, a street part
+    assert prep_hr.resolve_all(["ул. Партизанска бб, кај Рамстор"])[0].osm_id == "node/502"
+    # a landmark named like the street part does not turn the whole query into a POI name when бб is given
+    assert prep_hr.resolve_all(["Партизанска бб, до Аптека Зегин"])[0].route == "landmark"
+
+
+@pytest.mark.skipif(
+    not (ROOT / "data" / "processed" / "gazetteer.jsonl").is_file(), reason="no built gazetteer"
+)
+def test_real_gazetteer_preposition_pois_are_no_worse_than_pure() -> None:
+    """The 20 gazetteer POIs whose names contain a landmark preposition, with and without the municipality."""
+    from scripts.p5_probes import evaluate_probes
+
+    records = predict.load_gazetteer(ROOT / "data" / "processed" / "gazetteer.jsonl")
+    hr = HybridResolver.build(records)
+    res = evaluate_probes(records, hr, hr.pr, 120, 20261216)
+    assert res["preposition"]["n"] == 40
+    assert res["preposition"]["worse"] == []
+    assert res["preposition"]["hybrid"] >= res["preposition"]["pure"]
+    assert res["unnumbered"]["hybrid"] >= res["unnumbered"]["pure"]
+
+
+def test_street_without_numbered_records_gets_its_street_level_point(hr) -> None:
+    """The named street has no numbers: not "7 on another street" (Партизанска 7 exists), but this street."""
+    street = [r for r in hr.records if r.get("street") == "Безброен"]
+    for q in ("ул. Безброен бр. 7", "Безброен 7, Скопје"):
+        r = _at(hr, q)
+        assert r.route == "address" and r.detail == "street-centroid", (q, r)
+        assert min(haversine_m(r.lat, r.lon, x["lat"], x["lon"]) for x in street) < 5
+        assert haversine_m(r.lat, r.lon, 42.0235, 21.4235) > 5000  # not Партизанска 7
+
+
+def test_ir_top1_street_way_record_is_not_returned_as_the_house(hr) -> None:
+    """A typo'd street name whose IR top-1 is the street's way record: the number is placed on that street."""
+    r = _at(hr, "Илинденск бр. 6")  # no street is named so; the IR top-1 street is Илинденска
+    assert (r.route, r.detail) == ("address", "interpolated")
+    assert haversine_m(r.lat, r.lon, 42.003, 21.4) < 2
+    r2 = _at(hr, "Безброн бр. 7")  # top-1 is the way/20 street record of Безброен (no numbered records)
+    assert r2.route == "address" and r2.detail == "street-centroid"
+    assert haversine_m(r2.lat, r2.lon, 42.3, 21.7) < 1500
+
+
+def test_medoid_and_street_order_are_sparql_not_python(synth, monkeypatch) -> None:
+    hr = HybridResolver.build(synth)  # fresh: the expected-loss choices are memoised per resolver
+    calls = {"choice": 0, "rank": 0}
+    real_c, real_r = hr.kg.expected_loss_choice, hr.kg.rank_streets
+
+    def c(*a, **k):
+        calls["choice"] += 1
+        return real_c(*a, **k)
+
+    def r(*a, **k):
+        calls["rank"] += 1
+        return real_r(*a, **k)
+
+    monkeypatch.setattr(hr.kg, "expected_loss_choice", c)
+    monkeypatch.setattr(hr.kg, "rank_streets", r)
+    assert not hasattr(hr, "_medoid")
+    hr.resolve_all(["Илинденска", "Партизанска бб, до Рамстор", "Улица 4 9"])
+    assert calls["choice"] >= 1 and calls["rank"] >= 1
+
+
+def test_hybrid_output_is_identical_across_processes_and_hash_seeds(tmp_path: Path, synth) -> None:
+    """rdflib iterates terms in hash order: nothing selected by SPARQL may depend on PYTHONHASHSEED."""
+    import os
+    import subprocess
+    import sys
+
+    qs = [
+        *QS,
+        ("g", "Илинденска"),  # near-tied street records: SPARQL expected-loss choice
+        ("h", "Партизанска"),
+        ("i", "ул. Партизанска бб, до Рамстор"),
+        ("j", "Улица 4 бр. 5, Драчево"),
+        ("k", "Безброен бр. 7"),
+        ("l", "ОУ Гоце Делчев, Аеродром"),
+        ("m", "Асномска 12, Карпош"),
+    ]
+    inp = _input(tmp_path, synth, qs)
+    outs = []
+    for seed in ("1", "424242"):
+        out = tmp_path / f"o{seed}"
+        env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONUTF8": "1"}
+        cmd = [
+            sys.executable,
+            "-m",
+            "geoloc.predict",
+            "--input",
+            str(inp),
+            "--output",
+            str(out),
+            "--mode",
+            "hybrid",
+        ]
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, cwd=ROOT)
+        assert proc.returncode == 0, proc.stderr[-600:]
+        outs.append((out / "predictions.jsonl").read_bytes())
+    assert outs[0] == outs[1] and outs[0].count(b"\n") == len(qs)

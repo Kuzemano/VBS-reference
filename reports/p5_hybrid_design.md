@@ -21,15 +21,28 @@ SPARQL), plus the rule-based parser that `Predlog.md` 4.2 lists inside the KG ro
 | objects of the street within R of the landmark | **KG** (GeoSPARQL style) | SPARQL `q_near` with the registered `geof:distance` | `FILTER(geof:distance(?w,?lw) <= ?radius) ORDER BY ?d` |
 | `geof:distance` itself | allowed helper (distance computation) | `kg.geof_distance` (Haversine), registered with `register_custom_function` | |
 | landmark unique in its settlement | **KG** | SPARQL `q_same_name` (COUNT) | tie-break between equally scored IR landmark candidates |
-| place hierarchy (municipality, settlement) | **KG** | `gz:inMunicipality`, `gz:inSettlement` read back by SPARQL | orders same-named streets; the soft boost is implemented and set to 0 (hurts the stress set) |
+| place hierarchy (municipality, settlement) | **KG** | `gz:inMunicipality`, `gz:inSettlement` | order of same-named streets is a SPARQL `ORDER BY` (`q_rank_streets`: place mentions matched with `EXISTS`, then IR score, then URI); the soft boost over IR scores is implemented and set to 0 (hurts the stress set) |
 | street / municipality / city fallback | **KG** (aggregates) | SPARQL `AVG`, `ORDER BY geof:distance` (`q_street_avg`, `q_street_nearest`, `q_muni_avg`, `q_city_avg`) | street point nearest to the centroid of the street's records |
-| medoid of a KG-selected or IR near-tied set | allowed helper (expected-loss arithmetic over the official `s(d)`) | `hybrid._medoid` | chooses among candidates the IR/KG already produced; adds none |
-| choice between "IR top-1 street" and "best street-only match" | IR scores compared with a margin | `hybrid._address` | the margin (0.45) is tuned on train |
+| expected-loss choice among near-tied IR candidates and among the objects near a landmark | **KG** (SPARQL) | `kg.expected_loss_choice`, `q_medoid` | the candidates and their IR scores are written to the graph as a transient `gz:candidate` set (removed after the query); one query computes `SUM(irScore_b * s(geof:distance(a, b)))` with the official `s(d)` and `ORDER BY DESC(...) ?a LIMIT 1` (ties: smaller URI; the sum is rounded to 1e-6 so float summation order cannot matter). No Python medoid remains. At most 30 candidates (systematic sample above that); results are memoised |
+| street entity of the IR top-1 record and its score | IR + KG link | `hybrid._street_scores` | IR score of a street = best IR score of the records the KG links to it (`numpy.maximum.reduceat` over the KG's member lists) |
 | output contract, fallback to pure, then baseline, then centre | allowed helper | `predict.py` | |
 
-No classifier, learned model or hand-written candidate search is used. Python loops only prepare IR inputs, group
-IR scores by the KG's street entities (`numpy.maximum.reduceat`), and compute the medoid; they never scan the
-gazetteer for geometry.
+No classifier, learned model or hand-written candidate search is used. Python only prepares IR inputs, groups IR
+scores by the KG's street entities and applies the decision rules below; it never scans the gazetteer for
+geometry, never computes a medoid and never orders streets itself.
+
+### Declared grey area: IR-score fusion rules with a KG flag
+
+These four rules compare IR scores (or an IR index field) with a threshold or add a KG flag. They are the only
+selection logic that is not a SPARQL query; each constant is tuned on train (`reports/p5_tuning.md`).
+
+| rule | what it compares | constant |
+|---|---|---|
+| street margin | the street of the IR top-1 record is accepted when its street-only IR score is at least `(1 - m)` times the best street entity's score | `street_margin` 0.45 |
+| place margin | when the IR top-1 is a `place` record, a non-place candidate whose IR score is within `m` of it wins | `place_margin` 0.30 |
+| landmark pair score | landmark candidate and street candidate pairs are tried in the order of IR landmark score + IR street score + 1 if the street's name equals the query's street name (a KG flag); the first pair for which SPARQL finds street objects within the radius wins | radius 150 m |
+| whole query is one POI name | a query with no `бб` and no street-type word whose every word (place and city words aside) is a token of the IR top-1 record's `name` field is not a landmark query ("Кај Џино", "Жичница до Милениумски крст - Водно") | none |
+| tie set | the near-tied set is the chain of IR scores within `tie_eps` of the top that breaks at the first drop larger than `tie_gap` | 0.05 / 0.02 |
 
 ## The graph
 
@@ -59,21 +72,29 @@ the entity. Street way records are `gz:StreetSegment` linked by `gz:segmentOf` (
 any way record, hence the entity layer). Aliases (`old_name`, `name:sq`, ...) come from the street segments and from
 any other record named like the street (any `kind` label), joined by normalised name, same settlement, within the gap.
 
-## Performance (rdflib 7.6.0)
+## Performance (rdflib 7.6.0, after the review fixes)
 
 | | |
 |---|---|
 | graph build (14,068 records, 194,848 triples) | 3.5 s (build) + 2.1 s (SPARQL materialisation of row/street indexes) |
-| peak memory, 3,000 queries in the container | 567 MB |
-| dev 1,500 queries, per-query time incl. SPARQL | 6.1 ms (total run 16.2 s with a 5.8 s hybrid index) |
-| 3,000 queries in the container (`--cpus 4`) | 25.7 s |
-| 3x gazetteer (42,204 records, 565,696 triples), 2,000 queries | 55 s (index 18 s + 17 ms/query) |
+| peak memory, 3,000 queries in the container | 568 MB |
+| dev 1,500 queries, whole run | 29.2 s locally (13.7 ms/query incl. SPARQL; was 16.2 s before the expected-loss choice moved into SPARQL) |
+| 3,000 queries in the container (`--cpus 4`) | 41 s |
+| 3x gazetteer (42,204 records, 565,696 triples), 2,000 queries | 102 s (was 55 s before the fixes; the SPARQL expected-loss choice grows with duplicated records) |
 
-SPARQL is about 75% of the resolution time on dev (6.3 s of 8.4 s over 1,224 queries): `q_exact_key` 4.3 ms mean,
-`q_near` 8.3 ms mean, the neighbour queries about 1 ms. Prepared queries with `initBindings` are used throughout.
-One finding worth recording: rdflib's join order matters. A two-pattern join on a bound literal plus a bound settlement
-took 140 ms until the selective pattern was forced first with a sub-select (0.17 ms); `q_same_name` does that.
+SPARQL is the bulk of the resolution time. The expected-loss choice is the expensive query (it joins the candidate
+set with itself: about 0.25 ms per pair, so 2.6 ms for 3 candidates, 97 ms for 20, 0.38 s for 40). That is why at most
+`MAX_TIED` = 30 candidates go into one query (a systematic sample above it) and why identical candidate sets are
+memoised. Only K5-style queries (landmark pools of 10-30 objects) and a few street-level ties need it. `q_exact_key`
+averages 4 ms, `q_near` 8 ms, the neighbour queries about 1 ms. Prepared queries with `initBindings` are used
+throughout; the candidate sets are transient triples (`gz:candidate` nodes) added and removed around each query.
 Nothing was replaced by Python loops.
+
+Two things worth recording. rdflib's join order matters: a two-pattern join on a bound literal plus a bound
+settlement took 140 ms until the selective pattern was forced first with a sub-select (0.17 ms); `q_same_name` does
+that. And rdflib iterates terms in hash order, so `SUM` over doubles could differ in the last bit between
+`PYTHONHASHSEED` values; the expected-loss sum is therefore rounded to 1e-6 before it is ordered and ties go to the
+smaller URI (`tests/test_hybrid.py::test_hybrid_output_is_identical_across_processes_and_hash_seeds`).
 
 ## Parser coverage (`tests/test_parse.py`)
 

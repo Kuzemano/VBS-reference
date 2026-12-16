@@ -1,5 +1,8 @@
 # P5 error analysis: the 50 worst dev queries, Pure IR before and Hybrid (IR + KG) after
 
+> Numbers in this file are from commit 1b90480 (hybrid 0.9932). After the M3 review fixes (landmark radius 175 m,
+> SPARQL expected-loss choice, POI-name guard, street-level fallback) hybrid is 0.9926 on dev; see `experiments/EXPERIMENTS.md`.
+
 Dev v2, 1,500 queries. Pure 0.9786 (32.1 points lost over the whole set), hybrid 0.9932 (10.2 points lost).
 Source: `--mode pure` and `--mode hybrid` predictions of the same container build (`out_*_dev/predictions.jsonl`),
 ranked by score, ties by id. Categories are assigned by rule from the key (target record, edits) and the predicted

@@ -1,22 +1,21 @@
 """Hybrid resolver (P5, milestone M3): **IR + Knowledge Graph** (Predlog.md section 4.2).
 
 Only used by ``--mode hybrid``; ``--mode pure`` never imports this module, so the Pure-IR submission stays
-bit-identical. The two declared technologies split the work:
+bit-identical. The two declared technologies split the work, and every step that ranks or selects candidates
+is IR or KG/SPARQL:
 
 IR   (``geoloc.retrieval.pure``)  proposes and ranks candidates: the full query, the street part and the
-                                  landmark phrase are searched separately; every score used here is an IR
-                                  score.
-KG   (``geoloc.kg``, rdflib)      does the structural and spatial resolution by SPARQL over the gazetteer
-graph:
-                                  objects on a street with a given number, the nearest lower/higher number
-                                  of the
-                                  same parity, objects within a radius of a landmark (``geof:distance``),
-                                  place
-                                  hierarchy, aggregates for the fallback chain.
+                                  landmark phrase are searched separately; every score used is an IR score.
+KG   (``geoloc.kg``, rdflib)      resolves structure and space by SPARQL over the gazetteer graph: objects on
+                                  a street with a given number, the nearest lower/higher number of the same
+                                  parity, objects within a radius of a landmark (``geof:distance``), the place
+                                  hierarchy, the expected-loss choice among near-tied candidates, the order of
+                                  same-named streets, aggregates for the fallback chain.
 
-Helpers that are allowed because they do not rank: the rule-based parser (``geoloc.parse``), fixed-table
-transliteration (``geoloc.normalize``), interpolation arithmetic (``geoloc.geo.resolve_number``) and the
-expected-loss medoid over a near-tied set.
+Python helpers that neither rank nor select: the rule-based parser (``geoloc.parse``), fixed-table
+transliteration (``geoloc.normalize``) and interpolation arithmetic (``geoloc.geo.resolve_number``). The few
+decision rules that fuse IR scores with a KG flag are declared in ``reports/p5_hybrid_design.md`` (the street
+margin, the place margin, the landmark pair score, the "whole query is one POI name" test).
 
 Routes (``Resolution.route``):
 
@@ -25,16 +24,20 @@ Routes (``Resolution.route``):
               the street of the IR top-1 record is used. SPARQL then returns the objects on that street with
               the exact number (any suffix when the suffix does not match); if there are none, the nearest
               lower and higher number of the same parity, which are interpolated. It never jumps to another
-              street because it has the exact number.
-``landmark``  no number, a landmark phrase (до/кај/спроти/зад ...): the IR-ranked landmark candidates and
-              street candidates are tried in IR order; the first pair for which SPARQL finds objects of the
-              street within ``landmark_radius_m`` of the landmark wins (the medoid of those objects; the
-              landmark itself when no pair works).
-``general``   everything else: the IR top-1, soft place boost from the KG hierarchy, medoid of near-ties.
+              street because it has the exact number; a street without any numbered record gets the
+              street-level point (fallback chain below).
+``landmark``  no number, a street part and a landmark phrase (до/кај/спроти/зад ...): the IR-ranked landmark
+              candidates and street candidates are tried in IR order; the first pair for which SPARQL finds
+              objects of the street within ``landmark_radius_m`` of the landmark wins (the SPARQL
+              expected-loss choice among those objects; the landmark itself when no pair works). A query that
+              is one POI name containing a preposition ("Кај Џино", "Жичница до Милениумски крст") is not a
+              landmark query: the IR top-1 record's name covers the whole query and there is no ``бб`` or
+              street-type word.
+``general``   everything else: the IR top-1, soft place boost from the KG hierarchy, SPARQL expected-loss
+              choice among near-ties.
 fallbacks     street point nearest to the centroid of the street's records (SPARQL AVG), then the centroid of
-              the
-              mentioned municipality, then the city centre. Any failure of a route falls back to the next one
-              and finally to the plain IR top-1 (see ``geoloc.predict``).
+              the mentioned municipality, then the city centre. Any failure of a route falls back to the next
+              one and finally to the plain IR top-1 (see ``geoloc.predict``).
 """
 
 from __future__ import annotations
@@ -50,12 +53,14 @@ import numpy as np
 from geoloc.geo import HouseNumber, Numbered, parse_housenumber, resolve_number
 from geoloc.kg import TYPE_WORDS, GazetteerKG, Row
 from geoloc.normalize import analyze
-from geoloc.parse import PlaceTable, parse_query
+from geoloc.parse import CITY_WORDS, PlaceTable, parse_query
 from geoloc.retrieval.pure import PureRetriever, top_k_indices
 
 log = logging.getLogger(__name__)
 
 _CHUNK = 64
+CITY_TOKENS = frozenset(analyze(w)[0] for w in CITY_WORDS if analyze(w))
+MAX_TIED = 30  # candidates in one SPARQL expected-loss choice (its cost grows with the square)
 MAX_EXACT_STREETS = 200  # same-named streets (village "Улица 4" exists in dozens of settlements)
 _TYPE_WORD = re.compile(r"(?<!\w)(?:ул|улица|ul|ulica|rr|rruga)(?!\w)")
 
@@ -66,11 +71,14 @@ class HybridConfig:
 
     max_streets: int = 6  # IR street candidates tried per query
     tie_eps: float = 0.05  # near-tied: fused score >= (1 - eps) * top
+    tie_gap: float = 0.02  # ... and the chain of near-tied scores breaks at the first drop larger than this
     place_margin: float = 0.3  # a place record beaten by a non-place candidate within this margin loses
     place_queries: bool = True  # a query that is only a municipality / settlement name gets its place record
     place_boost_muni: float = 0.0  # soft boost for the mentioned municipality (KG hierarchy)
     place_boost_settlement: float = 0.0
-    landmark_radius_m: float = 150.0
+    landmark_radius_m: float = (
+        175.0  # train optimum 150 m (the generator's rule); 175 costs 0.002 and is more robust
+    )
     landmark_candidates: int = 5
     landmark_policy: str = "medoid"  # medoid | nearest | landmark
     street_level: str = "centroid"  # a street without usable number: centroid | none
@@ -91,11 +99,6 @@ class Resolution:
 
     def as_record(self) -> dict[str, Any]:
         return {"lat": self.lat, "lon": self.lon, "osm_id": self.osm_id}
-
-
-def _score_vec(d: np.ndarray) -> np.ndarray:
-    """Official ``s(d)`` for an array of distances in metres."""
-    return np.clip(1.0 - (d - 50.0) / 950.0, 0.0, 1.0)
 
 
 class HybridResolver:
@@ -144,6 +147,7 @@ class HybridResolver:
         self._mem_idx = np.array(order, dtype=np.int64)
         self._mem_ptr = np.array(ptr, dtype=np.int64)
         self._empty_streets = np.array([not st.members for st in kg.streets], dtype=bool)
+        self._choice_cache: dict[Any, int] = {}
 
     @classmethod
     def build(
@@ -169,6 +173,11 @@ class HybridResolver:
     # ------------------------------------------------------------------------------------------
     # IR access
     # ------------------------------------------------------------------------------------------
+    def _glued_word_in_index(self, text: str) -> bool:
+        """A letter+digit token of the query ("Кордис1") that is itself a term of the IR index."""
+        vocab = self.pr.bm25.vocab
+        return any(t in vocab and t.isalnum() and not t.isalpha() and not t.isdigit() for t in analyze(text))
+
     def _fused(self, texts: Sequence[str]) -> np.ndarray:
         """Fused IR scores ``(len(texts), n)``, each row divided by its maximum (0 where nothing matches)."""
         bm, ng = self.pr.component_scores(list(texts))
@@ -187,14 +196,19 @@ class HybridResolver:
     # ------------------------------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------------------------------
-    def _medoid(self, idx: np.ndarray, weights: np.ndarray | None = None) -> int:
-        """The member of ``idx`` with the highest (weighted) expected score against all members."""
-        if len(idx) == 1:
-            return int(idx[0])
-        pts = self.xy[idx]
-        d = np.sqrt(((pts[:, None, :] - pts[None, :, :]) ** 2).sum(axis=2))
-        w = np.ones(len(idx)) if weights is None else weights
-        return int(idx[int(np.argmax((_score_vec(d) * w[None, :]).sum(axis=1)))])
+    def _choose(self, rows: Sequence[int], weights: Sequence[float] | None = None) -> int:
+        """Expected-loss choice among candidate rows, by SPARQL (``GazetteerKG.expected_loss_choice``)."""
+        rows = list(rows)
+        w = None if weights is None else [float(x) for x in weights]
+        if len(rows) > MAX_TIED:  # a systematic sample in the given (IR / distance) order, not the first few
+            keep = np.unique(np.linspace(0, len(rows) - 1, MAX_TIED).round().astype(int))
+            rows = [rows[i] for i in keep]
+            w = None if w is None else [w[i] for i in keep]
+        key = (tuple(rows), None if w is None else tuple(round(x, 6) for x in w))
+        if key not in self._choice_cache:
+            pick = self.kg.expected_loss_choice(rows, w)
+            self._choice_cache[key] = pick if pick >= 0 else int(rows[0])
+        return self._choice_cache[key]
 
     def _res(self, i: int, route: str, detail: str = "") -> Resolution:
         oid = self.records[i].get("osm_id")
@@ -262,16 +276,9 @@ class HybridResolver:
                     found.extend(names.get(frozenset((*toks, f"ulica_{num}", str(num))), []))
             if found:
                 break
-        ordered = sorted(
-            set(found), key=lambda j: (-self._place_match(p, j), -float(gs[j]) if len(gs) else 0.0, j)
-        )
-        return ordered[:MAX_EXACT_STREETS]
-
-    def _place_match(self, p, j: int) -> int:
-        st = self.kg.streets[j]
-        return int(bool(p.municipality) and p.municipality in st.municipalities) + int(
-            bool(p.settlement) and st.settlement == p.settlement
-        )
+        unique = sorted(set(found))[:MAX_EXACT_STREETS]
+        scored = [(j, float(gs[j]) if len(gs) else 0.0) for j in unique]
+        return self.kg.rank_streets(scored, p.municipality, p.settlement)
 
     # ------------------------------------------------------------------------------------------
     # Routes
@@ -279,7 +286,7 @@ class HybridResolver:
     def _place_only(self, f: np.ndarray, p) -> Resolution | None:
         """A query that names nothing but a municipality or settlement ("Шуто Оризари", "Opština Karpoš"):
         its place record, else the municipality centroid (SPARQL AVG)."""
-        if not p.mentions or [t for t in analyze(p.street_name) if t not in TYPE_WORDS]:
+        if not p.mentions or p.landmark or [t for t in analyze(p.street_name) if t not in TYPE_WORDS]:
             return None
         pf = np.where(self.is_place, f, 0.0)
         if float(pf.max()) > 0:
@@ -303,11 +310,16 @@ class HybridResolver:
         if not self.cfg.use_ties:
             return self._res(i0, route, "top1")
         tied = np.flatnonzero(f >= (1.0 - self.cfg.tie_eps) * top)
-        if len(tied) > 60:
-            tied = tied[np.lexsort((tied, -f[tied]))][:60]
+        if len(tied) > 1 and self.cfg.tie_gap > 0:
+            # a chain of scores: stop at the first drop larger than tie_gap ("Кај Џино" x2 at 1.0 must not be
+            # outvoted by eighteen records of a street at 0.96)
+            order = tied[np.lexsort((tied, -f[tied]))]
+            drops = np.flatnonzero(f[order][:-1] - f[order][1:] > self.cfg.tie_gap)
+            tied = order[: int(drops[0]) + 1] if len(drops) else order
+        tied = tied[np.lexsort((tied, -f[tied]))]
         if len(tied) == 1:
             return self._res(i0, route, "top1")
-        return self._res(self._medoid(tied, weights=f[tied]), route, f"tie-medoid({len(tied)})")
+        return self._res(self._choose(tied, f[tied]), route, f"tie-medoid({len(tied)})")
 
     def _place_number(self, street: int, hn: HouseNumber, f_full: np.ndarray) -> Resolution | None:
         """(a) The number on one street, by SPARQL: exact, same number, else interpolated."""
@@ -377,24 +389,70 @@ class HybridResolver:
                     return res
                 if first is None:
                     first = res
+            if first is None:
+                # no numbered record on the named street: if the IR top-1 record has this number on a street
+                # that matches as well as the best street-only match, it is the answer ("ул. 10 бр. 17" ->
+                # "Улица 10 17"); otherwise the named street's own street-level point, then the place
+                ir = self._ir_exact_number(hn, f_full, gs)
+                first = (
+                    ir or self._street_level(exact_streets[0], "address") or self._fallback(p.municipality)
+                )
             return first
         # no street is named like the query (typos, aliases, POI names): the IR decides which street it is
         if not f_full.size or float(f_full.max()) <= 0:
             return None
+        ir = self._ir_exact_number(hn, f_full, gs)
+        if ir is not None:
+            return ir
         t = int(top_k_indices(f_full, 1)[0])
-        t_hn = parse_housenumber(self.records[t].get("housenumber"))
         street_t = int(self.row_street[t])
         best_s = int(np.argmax(gs)) if len(gs) and float(gs.max()) > 0 else -1
-        # the street of the IR top-1 record is as good as the best street-only match (within the margin)?
-        t_ok = street_t >= 0 and (
-            best_s < 0 or float(gs[street_t]) >= (1.0 - self.cfg.street_margin) * float(gs[best_s])
+        if self.kind[t] not in ("address", "street") or self.has_name[t]:
+            return None  # a named object (POI, place): not an address with a missing number
+        street = street_t if (self._street_ok(street_t, best_s, gs) and street_t >= 0) else best_s
+        if street < 0:
+            return None
+        res = self._place_number(street, hn, f_full)
+        return res or self._street_level(street, "address") or self._fallback(None)
+
+    def _street_ok(self, street: int, best: int, gs: np.ndarray) -> bool:
+        """Street ``street`` matches the street part of the query within the margin of the best match."""
+        return street >= 0 and (
+            best < 0 or float(gs[street]) >= (1.0 - self.cfg.street_margin) * float(gs[best])
         )
-        if t_hn is not None and t_hn.num == hn.num and (t_ok or street_t < 0):
+
+    def _ir_exact_number(self, hn: HouseNumber, f_full: np.ndarray, gs: np.ndarray) -> Resolution | None:
+        """The IR top-1 record when it carries this house number on a street that matches the street part as
+        well as the best street-only match does (an IR score comparison with the street margin)."""
+        t = int(top_k_indices(f_full, 1)[0])
+        t_hn = parse_housenumber(self.records[t].get("housenumber"))
+        if t_hn is None or t_hn.num != hn.num:
+            return None
+        street_t = int(self.row_street[t])
+        best_s = int(np.argmax(gs)) if len(gs) and float(gs.max()) > 0 else -1
+        if self._street_ok(street_t, best_s, gs) or street_t < 0:
             return self._res(t, "address", "ir-top1")
-        if self.kind[t] != "address" or self.has_name[t]:
-            return None  # a named object (POI, place, street): not an address with a missing number
-        street = street_t if (t_ok and street_t >= 0) else best_s
-        return self._place_number(street, hn, f_full) if street >= 0 else None
+        return None
+
+    def _is_poi_name(self, p, f: np.ndarray) -> bool:
+        """The whole query is (the name of) one object, not "street + landmark": the IR top-1 record's name
+        field covers every query word (place and city words aside), and the query shows no street part
+        (``бб``, a street-type word) that would make the preposition a landmark phrase."""
+        if p.bb or _TYPE_WORD.search(p.street_name.lower()):
+            return False
+        if (
+            not [t for t in analyze(p.street_name) if t not in TYPE_WORDS]
+            or not f.size
+            or float(f.max()) <= 0
+        ):
+            return (
+                True  # nothing before the preposition ("Кај Џино"): there is no street to anchor a landmark
+            )
+        t = int(top_k_indices(f, 1)[0])
+        name = set(self.pr.documents.fields["name"][t])
+        skip = {tok for m in p.mentions for tok in analyze(p.text[m.start : m.end])} | CITY_TOKENS
+        words = [tok for tok in analyze(p.ir_text) if tok not in skip]
+        return bool(name) and bool(words) and all(w in name for w in words)
 
     def _landmark(self, p, g: np.ndarray, gl: np.ndarray) -> Resolution | None:
         cfg = self.cfg
@@ -436,7 +494,7 @@ class HybridResolver:
             pool = [r.row for r in rows if not self.is_segment[r.row]] or [r.row for r in rows]
             if cfg.landmark_policy == "nearest":
                 return self._res(pool[0], "landmark", "nearest")  # the query orders by distance
-            return self._res(self._medoid(np.array(pool, dtype=np.int64)), "landmark", f"medoid({len(pool)})")
+            return self._res(self._choose(pool), "landmark", f"medoid({len(pool)})")
         return self._res(lidx[0], "landmark", "landmark-only")
 
     # ------------------------------------------------------------------------------------------
@@ -448,10 +506,8 @@ class HybridResolver:
         jobs: list[tuple[int, str, str]] = []
         for qi, p in enumerate(parsed):
             jobs.append((qi, "full", p.ir_text or p.text))
-            if p.ir_text and analyze(p.ir_text) != analyze(p.text):
-                jobs.append(
-                    (qi, "raw", p.text)
-                )  # the analyzer's own reading may match a glued name ("Кордис1")
+            if p.ir_text and analyze(p.ir_text) != analyze(p.text) and self._glued_word_in_index(p.text):
+                jobs.append((qi, "raw", p.text))  # "Кордис1" is a name in the gazetteer: do not split it
             if cfg.use_address_route and p.hn is not None:
                 jobs.append((qi, "street", p.street_name or p.street_core or p.street_text or p.ir_text))
             elif cfg.use_landmark_route and p.landmark:
@@ -463,12 +519,17 @@ class HybridResolver:
         for qi, p in enumerate(parsed):
             f = rows[(qi, "full")]
             if (qi, "raw") in rows:
-                f = np.maximum(f, rows[(qi, "raw")])
+                f = rows[(qi, "raw")]
             res: Resolution | None = None
             try:
                 if cfg.use_address_route and p.hn is not None:
                     res = self._address(p, rows[(qi, "street")], f)
-                elif cfg.use_landmark_route and p.landmark and (qi, "landmark") in rows:
+                elif (
+                    cfg.use_landmark_route
+                    and p.landmark
+                    and (qi, "landmark") in rows
+                    and not self._is_poi_name(p, f)
+                ):
                     res = self._landmark(p, rows[(qi, "street")], rows[(qi, "landmark")])
             except Exception as exc:  # noqa: BLE001 - a route failure falls back to the general route
                 log.warning("hybrid route failed (%s: %s); using the general route", type(exc).__name__, exc)

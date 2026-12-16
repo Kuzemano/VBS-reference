@@ -3,23 +3,25 @@
 The hybrid submission is **IR + KG** (Predlog.md section 4.2). The IR component (``geoloc.retrieval.pure``)
 proposes candidates; this module is the second declared technology: the gazetteer as RDF, with the hierarchy
 municipality -> settlement -> street -> object (Predlog.md section 3.1), queried by SPARQL with a
-GeoSPARQL-style
-distance function. The graph is built once at startup:
+GeoSPARQL-style distance function. The graph is built once at startup:
 
-* from ``<input>/gazetteer/gazetteer.ttl`` when it exists, parses, and uses this vocabulary (checked: every
-  gazetteer record must be found by its ``gz:osmId`` and the street links must be present); the organisers'
-  file may use a different vocabulary, in which case the fall-back is logged and nothing is guessed;
+* from ``<input>/gazetteer/gazetteer.ttl`` when it exists, is at most ``MAX_TTL_BYTES`` (64 MB), declares our
+  namespace in its first 64 KB (a cheap scan before the parse), parses, and uses this vocabulary (checked:
+  nearly every gazetteer record must be found by its ``gz:osmId`` and the street links must be present); the
+  organisers' file may use a different vocabulary, in which case the reason is logged and the jsonl build
+  is used, nothing is guessed;
 * otherwise from ``gazetteer.jsonl`` with the explicit vocabulary below (schema fields only, never
   ``tags`` or ``members``).
 
 Vocabulary (``gz:`` = https://r1.example.org/gazetteer#, ``geo:`` = GeoSPARQL)::
 
     classes     gz:Municipality gz:Settlement gz:Street gz:StreetSegment gz:Address gz:POI gz:Place
-    hierarchy   object gz:inMunicipality M ; object gz:inSettlement S ; gz:Street
-    gz:inMunicipality/inSettlement
+    hierarchy   object gz:inMunicipality M ; object gz:inSettlement S
+                gz:Street gz:inMunicipality M (one or more) ; gz:inSettlement S
                 address|POI gz:onStreet gz:Street ; gz:StreetSegment gz:segmentOf gz:Street
-                (a gz:Street is one street name inside one municipality and settlement, normalised: it exists
-                even when the gazetteer has no way record for it, e.g. for 518 addresses)
+                (a gz:Street is one normalised street name inside one settlement, split where two stretches
+                lie more than ``STREET_GAP_M`` = 1000 m apart; it exists even when the gazetteer has no way
+                record for it, e.g. for 518 addresses; its municipalities are those of its members)
     literals    gz:osmId gz:name gz:nameNorm gz:aliasNorm gz:streetKey gz:streetAlias gz:hasHouseNumber
                 gz:houseNum (xsd:integer) gz:houseSuffix (folded letter or "") gz:houseParity (0/1)
                 gz:lat gz:lon (xsd:double)
@@ -57,6 +59,9 @@ REC = Namespace("https://r1.example.org/gazetteer/rec/")
 STREET_NS = Namespace("https://r1.example.org/gazetteer/street/")
 MUNI_NS = Namespace("https://r1.example.org/gazetteer/municipality/")
 SETTLE_NS = Namespace("https://r1.example.org/gazetteer/settlement/")
+QUERY_NS = Namespace(
+    "https://r1.example.org/gazetteer/query/"
+)  # transient candidate sets (see ``_candidate_set``)
 _PREFIXES = f"""
 PREFIX gz: <{GZ}>
 PREFIX geo: <{GEO}>
@@ -66,7 +71,8 @@ PREFIX xsd: <{XSD}>
 """
 # Street-type words that are not part of the identity of a street ("Бул. Илинден" and "Илинден" are one road).
 TYPE_WORDS = frozenset({"bulevar", "kej", "plostad"})
-MAX_TTL_BYTES = 256 * 1024 * 1024  # a larger file is not parsed (build time budget); the jsonl build is used
+MAX_TTL_BYTES = 64 * 1024 * 1024  # a larger file is not parsed (build time budget); the jsonl build is used
+PREFIX_SCAN_BYTES = 64 * 1024  # the vocabulary must be declared in the head of the file
 _KIND_CLASS = {"address": GZ.Address, "street": GZ.StreetSegment, "place": GZ.Place}
 
 
@@ -319,6 +325,19 @@ def build_graph(records: Sequence[dict[str, Any]]) -> Graph:
     return g
 
 
+def _prefix_scan(path: Path) -> str:
+    """Cheap check before a full parse: the head of the file must declare our namespace.
+
+    Returns the reason to skip the file, or an empty string. A file that never mentions the gazetteer
+    namespace in its first ``PREFIX_SCAN_BYTES`` cannot use this vocabulary (Turtle declares prefixes first).
+    """
+    with open(path, "rb") as fh:
+        head = fh.read(PREFIX_SCAN_BYTES).decode("utf-8", errors="replace")
+    if str(GZ) not in head:
+        return f"no declaration of <{GZ}> in the first {PREFIX_SCAN_BYTES >> 10} KB"
+    return ""
+
+
 def _compatible(graph: Graph, records: Sequence[dict[str, Any]]) -> str:
     """Empty string if ``graph`` uses this vocabulary for (nearly) every record, else the reason."""
     n = len(records)
@@ -382,6 +401,7 @@ class GazetteerKG:
         self._materialise()
         self.timings["materialise_s"] = time.perf_counter() - t
         self._cache: dict[Any, Any] = {}
+        self._counter = 0
 
     # ------------------------------------------------------------------------------------------
     @classmethod
@@ -389,24 +409,32 @@ class GazetteerKG:
         """Load ``ttl_path`` when it exists and uses this vocabulary, else build from ``records``."""
         note = ""
         if ttl_path is not None:
+            g: Graph | None = None
             try:
                 if not ttl_path.is_file():
                     note = f"{ttl_path} not found"
                 elif ttl_path.stat().st_size > MAX_TTL_BYTES:
-                    note = f"{ttl_path} larger than {MAX_TTL_BYTES >> 20} MB, not parsed"
+                    mb, limit = ttl_path.stat().st_size >> 20, MAX_TTL_BYTES >> 20
+                    note = f"{ttl_path} is {mb} MB, over the {limit} MB limit"
                 else:
-                    t = time.perf_counter()
-                    g = Graph()
-                    g.parse(str(ttl_path), format="turtle")
-                    reason = _compatible(g, records)
-                    if not reason:
-                        kg = cls(g, records, "ttl", f"loaded {ttl_path} ({len(g)} triples)")
-                        kg.timings["build_s"] = time.perf_counter() - t
-                        log.info("KG: %s in %.1f s", kg.note, kg.timings["build_s"])
-                        return kg
-                    note = f"{ttl_path} parsed but not usable: {reason}"
+                    reason = _prefix_scan(ttl_path)
+                    if reason:
+                        note = f"{ttl_path} skipped before parsing: {reason}"
+                    else:
+                        t = time.perf_counter()
+                        g = Graph()
+                        g.parse(str(ttl_path), format="turtle")
+                        reason = _compatible(g, records)
+                        if not reason:
+                            kg = cls(g, records, "ttl", f"loaded {ttl_path} ({len(g)} triples)")
+                            kg.timings["build_s"] = time.perf_counter() - t
+                            log.info("KG: %s in %.1f s", kg.note, kg.timings["build_s"])
+                            return kg
+                        note = f"{ttl_path} parsed but not usable: {reason}"
             except Exception as exc:  # noqa: BLE001 - a broken .ttl must never stop the run
-                note = f"{ttl_path} could not be parsed ({type(exc).__name__}: {str(exc)[:120]})"
+                note = f"{ttl_path} could not be used ({type(exc).__name__}: {str(exc)[:120]})"
+            finally:
+                del g  # the rejected graph is not kept while the jsonl graph is built
             log.log(
                 logging.INFO if "not found" in note else logging.WARNING,
                 "KG: %s; building the graph from gazetteer.jsonl instead",
@@ -480,6 +508,24 @@ class GazetteerKG:
             "; a ?c . FILTER(?c = gz:Address || ?c = gz:POI) }",
         )
         self.q_city_avg = pq(avg, "WHERE { ?o", point, "; a ?c . FILTER(?c = gz:Address || ?c = gz:POI) }")
+        # expected-loss choice: the candidate with the highest IR-weighted expected official score s(d)
+        s_of_d = "IF(?d <= 50, 1.0, IF(?d >= 1000, 0.0, 1.0 - (?d - 50.0) / 950.0))"
+        self.q_medoid = pq(
+            "SELECT ?a (ROUND(SUM(?wb * ?s) * 1000000) AS ?exp) WHERE {",
+            "{ SELECT ?q ?a ?wa WHERE { ?q gz:candidate ?ca . ?ca gz:target ?a .",
+            "?a geo:hasGeometry/geo:asWKT ?wa } }",
+            "{ SELECT ?q ?wb ?wktb WHERE { ?q gz:candidate ?cb . ?cb gz:target ?b ; gz:irScore ?wb .",
+            "?b geo:hasGeometry/geo:asWKT ?wktb } }",
+            "BIND(geof:distance(?wa, ?wktb) AS ?d) BIND(" + s_of_d + " AS ?s)",
+            "} GROUP BY ?a ORDER BY DESC(?exp) ?a LIMIT 1",
+        )
+        # candidate streets in the order: place mention matched (municipality + settlement), IR score, name
+        self.q_rank_streets = pq(
+            "SELECT ?st WHERE { ?q gz:candidate ?c . ?c gz:target ?st ; gz:irScore ?sc .",
+            "BIND(IF(EXISTS { ?st gz:inMunicipality ?qm }, 1, 0) +",
+            "IF(EXISTS { ?st gz:inSettlement ?qs }, 1, 0) AS ?pm)",
+            "} ORDER BY DESC(?pm) DESC(?sc) ?st",
+        )
         self.q_name_of = pq("SELECT ?nm ?s WHERE { ?l gz:nameNorm ?nm ; gz:inSettlement ?s }")
         # the sub-select forces the selective name lookup first (the default join order is 1000x slower)
         self.q_same_name = pq(
@@ -686,6 +732,66 @@ class GazetteerKG:
             self.graph.query(self.q_same_name, initBindings={"nm": ident[0]["nm"], "s": ident[0]["s"]})
         )
         return int(rows[0]["n"]) if rows else 1
+
+    # ------------------------------------------------------------------------------------------
+    # Candidate sets: IR scores written into the graph for the length of one SPARQL query
+    # ------------------------------------------------------------------------------------------
+    def _candidate_set(self, targets: Sequence[tuple[URIRef, float]]) -> tuple[URIRef, list[URIRef]]:
+        self._counter += 1
+        q = QUERY_NS[str(self._counter)]
+        nodes: list[URIRef] = []
+        for k, (target, weight) in enumerate(targets):
+            c = QUERY_NS[f"{self._counter}/{k}"]
+            nodes.append(c)
+            self.graph.add((q, GZ.candidate, c))
+            self.graph.add((c, GZ.target, target))
+            self.graph.add((c, GZ.irScore, Literal(float(weight), datatype=XSD.double)))
+        return q, nodes
+
+    def _release(self, q: URIRef, nodes: list[URIRef]) -> None:
+        for c in nodes:
+            self.graph.remove((c, None, None))
+        self.graph.remove((q, None, None))
+
+    def expected_loss_choice(self, rows: Sequence[int], weights: Sequence[float] | None = None) -> int:
+        """The row among ``rows`` with the highest weighted expected score against all of them (SPARQL).
+
+        The candidates and their IR scores (``weights``, default 1) are written to the graph as a transient
+        ``gz:candidate`` set; one query computes, for every candidate a,
+        ``SUM(weight_b * s(geof:distance(a, b)))``
+        with the official ``s(d)`` and returns the best (ties: smaller URI). Returns -1 if no candidate has a
+        graph node.
+        """
+        items = [
+            (self.row_uri[r], 1.0 if weights is None else float(weights[k]))
+            for k, r in enumerate(rows)
+            if self.row_uri[r] is not None
+        ]
+        if not items:
+            return -1
+        if len(items) == 1:
+            return self.uri_to_row[items[0][0]]
+        q, nodes = self._candidate_set(items)
+        try:
+            res = list(self.graph.query(self.q_medoid, initBindings={"q": q}))
+        finally:
+            self._release(q, nodes)
+        return self.uri_to_row.get(res[0]["a"], -1) if res else -1
+
+    def rank_streets(
+        self, streets: Sequence[tuple[int, float]], municipality: str | None, settlement: str | None
+    ) -> list[int]:
+        """Street entities ordered by place match (municipality + settlement mentioned), IR score, URI."""
+        if len(streets) < 2:
+            return [j for j, _ in streets]
+        qm = MUNI_NS[quote(municipality, safe="")] if municipality else GZ.none
+        qs = SETTLE_NS[quote(settlement, safe="")] if settlement else GZ.none
+        q, nodes = self._candidate_set([(self.streets[j].uri, sc) for j, sc in streets])
+        try:
+            res = list(self.graph.query(self.q_rank_streets, initBindings={"q": q, "qm": qm, "qs": qs}))
+        finally:
+            self._release(q, nodes)
+        return [self.street_index[r["st"]] for r in res]
 
     def stats(self) -> dict[str, Any]:
         return {

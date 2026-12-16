@@ -28,15 +28,15 @@ def test_graph_triples_and_vocabulary(synth) -> None:
         for c in (GZ.Address, GZ.POI, GZ.StreetSegment, GZ.Place, GZ.Municipality, GZ.Settlement, GZ.Street)
     }
     assert n[GZ.Address] == sum(1 for r in synth if r["kind"] == "address")
-    assert n[GZ.POI] == 4 and n[GZ.StreetSegment] == 4 and n[GZ.Place] == 2
+    assert n[GZ.POI] == 6 and n[GZ.StreetSegment] == 5 and n[GZ.Place] == 2
     assert n[GZ.Municipality] == 5 and n[GZ.Settlement] == 3
     # streets: Илинденска, Асномска, Нова, Партизанска, Улица 4 (one entity per name + municipality +
     # settlement)
-    assert n[GZ.Street] == 5
+    assert n[GZ.Street] == 6
     assert len(list(g.triples((None, GZ.onStreet, None)))) == sum(
         1 for r in synth if r["kind"] != "street" and r["kind"] != "place" and street_key(r)
     )
-    assert len(list(g.triples((None, GZ.segmentOf, None)))) == 4
+    assert len(list(g.triples((None, GZ.segmentOf, None)))) == 5
     assert len(list(g.triples((None, GZ.inMunicipality, None)))) >= len(synth)
 
 
@@ -49,7 +49,7 @@ def test_house_number_literals(synth) -> None:
     assert g.value(u, GZ.houseParity) == Literal(0, datatype=rdflib.XSD.integer)
 
 
-def test_on_street_links_go_through_normalised_name_and_municipality(kg: GazetteerKG, synth) -> None:
+def test_on_street_links_go_through_normalised_name_settlement_and_gap(kg: GazetteerKG, synth) -> None:
     a, b = _row(kg, "node/108"), _row(kg, "node/203")
     assert kg.street_of[a] == kg.street_of[b] >= 0
     assert kg.streets[kg.street_of[a]].key == "ilindenska"
@@ -156,8 +156,16 @@ def test_garbage_ttl_falls_back_to_jsonl(tmp_path: Path, synth, caplog) -> None:
     bad.write_text("this is @@@ not turtle {{{", encoding="utf-8")
     with caplog.at_level("WARNING"):
         kg = GazetteerKG.build(synth, bad)
-    assert kg.source == "jsonl" and "could not be parsed" in kg.note
+    # the cheap prefix scan rejects it before any parse: it never declares our namespace
+    assert kg.source == "jsonl" and "skipped before parsing" in kg.note
     assert any("building the graph from gazetteer.jsonl" in m for m in caplog.messages)
+
+
+def test_broken_ttl_that_claims_our_namespace_is_reported_as_unparsable(tmp_path: Path, synth) -> None:
+    bad = tmp_path / "gazetteer.ttl"
+    bad.write_text(f"@prefix gz: <{GZ}> .\ngz:a gz:b @@@ {{{{ broken", encoding="utf-8")
+    kg = GazetteerKG.build(synth, bad)
+    assert kg.source == "jsonl" and "could not be used" in kg.note
 
 
 def test_foreign_vocabulary_ttl_is_not_guessed(tmp_path: Path, synth) -> None:
@@ -169,7 +177,95 @@ def test_foreign_vocabulary_ttl_is_not_guessed(tmp_path: Path, synth) -> None:
         encoding="utf-8",
     )
     kg = GazetteerKG.build(synth, other)
+    assert kg.source == "jsonl" and "skipped before parsing" in kg.note
+
+
+def test_ttl_that_declares_our_namespace_but_describes_nothing_is_not_usable(tmp_path: Path, synth) -> None:
+    thin = tmp_path / "gazetteer.ttl"
+    thin.write_text(f'@prefix gz: <{GZ}> .\ngz:x gz:name "only one record" .\n', encoding="utf-8")
+    kg = GazetteerKG.build(synth, thin)
     assert kg.source == "jsonl" and "not usable" in kg.note
+
+
+def test_oversized_ttl_is_not_parsed(tmp_path: Path, synth, monkeypatch) -> None:
+    ttl = tmp_path / "gazetteer.ttl"
+    build_graph(synth).serialize(ttl, format="turtle")
+    monkeypatch.setattr("geoloc.kg.MAX_TTL_BYTES", 1024)
+    kg = GazetteerKG.build(synth, ttl)
+    assert kg.source == "jsonl" and "over the 0 MB limit" in kg.note
+
+
+def test_street_spanning_two_municipalities_is_one_entity() -> None:
+    """A boulevard crosses a municipality border: its numbers interpolate across the border."""
+    recs = [
+        make_rec("n/1", street="Огромен", hn="2", muni="Центар", lat=42.000),
+        make_rec("n/2", street="Огромен", hn="4", muni="Центар", lat=42.002),
+        make_rec("n/3", street="Огромен", hn="6", muni="Карпош", lat=42.004),
+        make_rec("n/4", street="Огромен", hn="8", muni="Карпош", lat=42.006),
+    ]
+    kg = GazetteerKG.build(recs)
+    assert len({kg.street_of[i] for i in range(4)}) == 1
+    st = kg.streets[kg.street_of[0]]
+    assert st.municipalities == ("Карпош", "Центар") and st.settlement == "Скопје"
+    j = kg.street_of[0]
+    lo, hi = kg.neighbour(j, 5, lower=True), kg.neighbour(j, 5, lower=False)
+    assert (lo.num, hi.num) == (4, 6)  # no odd number exists: the other parity is used, across the border
+    assert (kg.muni_of_row[lo.row], kg.muni_of_row[hi.row]) == ("Центар", "Карпош")
+
+
+def test_same_name_stretches_more_than_the_gap_apart_are_two_streets() -> None:
+    recs = [
+        make_rec("n/1", street="Двојна", hn="1", lat=42.000),
+        make_rec("n/2", street="Двојна", hn="3", lat=42.004),  # 445 m from n/1: the same street
+        make_rec("n/3", street="Двојна", hn="1", lat=42.040),  # 4.4 km away: another street of that name
+        make_rec("n/4", street="Двојна", hn="3", lat=42.043),
+    ]
+    kg = GazetteerKG.build(recs)
+    assert kg.street_of[0] == kg.street_of[1] != kg.street_of[2] == kg.street_of[3]
+    assert len(kg.streets_by_name[frozenset({"dvojna"})]) == 2
+    # a different gap merges them
+    import geoloc.kg as kgm
+
+    old = kgm.STREET_GAP_M
+    try:
+        kgm.STREET_GAP_M = 10_000.0
+        merged = GazetteerKG.build(recs)
+    finally:
+        kgm.STREET_GAP_M = old
+    assert len(merged.streets_by_name[frozenset({"dvojna"})]) == 1
+
+
+def test_expected_loss_choice_is_a_sparql_query_over_ir_weighted_candidates(kg: GazetteerKG) -> None:
+    a, b, c = (
+        _row(kg, "node/501"),
+        _row(kg, "node/502"),
+        _row(kg, "node/504"),
+    )  # 501/502 are 69 m apart, 504 far
+    assert kg.expected_loss_choice([a, b, c]) in (a, b)  # the two close ones support each other
+    assert kg.expected_loss_choice([a, b, c], [0.1, 0.1, 5.0]) == c  # a heavy IR weight wins
+    assert kg.expected_loss_choice([a]) == a
+    assert kg.expected_loss_choice([]) == -1
+    n_before = len(kg.graph)
+    kg.expected_loss_choice([a, b, c])
+    assert len(kg.graph) == n_before  # the transient candidate set is removed again
+
+
+def test_expected_loss_choice_is_deterministic_on_exact_ties(kg: GazetteerKG) -> None:
+    a, b = _row(kg, "node/108"), _row(kg, "node/114")  # equal weights
+    first = kg.expected_loss_choice([a, b])
+    assert all(kg.expected_loss_choice(r) == first for r in ([a, b], [b, a]))
+
+
+def test_rank_streets_orders_by_place_match_then_ir_score(kg: GazetteerKG) -> None:
+    ilind = kg.street_of[_row(kg, "node/108")]  # Центар
+    asnom = kg.street_of[_row(kg, "node/301")]  # Карпош
+    assert kg.rank_streets([(ilind, 0.9), (asnom, 0.5)], None, None) == [ilind, asnom]  # IR score alone
+    assert kg.rank_streets([(ilind, 0.9), (asnom, 0.5)], "Карпош", None) == [
+        asnom,
+        ilind,
+    ]  # place match first
+    assert kg.rank_streets([(ilind, 0.9)], "Карпош", None) == [ilind]
+    assert kg.rank_streets([], None, None) == []
 
 
 def test_empty_or_odd_gazetteer_does_not_crash() -> None:

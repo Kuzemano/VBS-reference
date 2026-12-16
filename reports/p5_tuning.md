@@ -2,118 +2,181 @@
 
 Hybrid = IR candidates + a knowledge graph queried with SPARQL (`src/geoloc/hybrid.py`, `src/geoloc/kg.py`).
 Every constant below was chosen on **train-derived** data. Dev, stress, the templated handmade set and the dev
-`missnum` slice were looked at only after the constants were fixed (dev was also used for debugging single failures,
-never for choosing a threshold; so it is no longer pristine, which is why stress and `missnum` are reported too).
+`missnum` slice were looked at only after the constants were fixed. Dev was also used to debug single failures
+(never to pick a threshold), so it is no longer pristine; stress and `missnum` are reported next to it.
 
-## Tuning sets (all from `data/queries/train*`, none touches dev targets)
+**Everything in this file is reproducible with one command**, `python -m scripts.tune_hybrid --prepare` followed
+by `python -m scripts.tune_hybrid --sweep all` (about 45 minutes; `--sweep radius,margin` runs a subset). The tables
+below are its output on the final code (commit `1b90480` plus the review fixes). **They differ from the tables of the
+first version of this file**, which came from an ad-hoc harness at an earlier code state (before the IR-trust rule,
+the tie chain, the SPARQL expected-loss choice and the street-level fallback): e.g. `train_K5` at 150 m was .9844
+then and is .9876 now, and the 0.15 / 0.60 margin rows were measured one step earlier. No decision changed except
+the landmark radius (below).
+
+## Tuning sets (all from `data/queries/train*`; none touches dev targets)
 
 | name | content | n |
 |---|---|---|
-| `train3k` | random sample of `train.jsonl` (seed 11), all K types | 3,000 (K1 558, K2 701, K3 665, K4 86, K5 466, K6 461, K7 63) |
-| `train_K5` | K5 queries of a train sample (seed 12) | 508 |
-| `train_stress` | `scripts/make_stress` applied to `train.jsonl` (seed 20261217), sample seed 21 | 2,500 |
-| `missnum_train` | `scripts/make_missing_number` on train K1-K3 (target and exact duplicates removed from the gazetteer) | 600 |
+| `train3k` | `random.Random(11).sample(train queries, 3000)` | 3,000 |
+| `train_K5` | `random.Random(12).sample(train queries, 3000)` filtered to K5 | 508 |
+| `train_stress` | `scripts.make_stress` on train (seed 20261217), then `random.Random(21).sample(., 2500)` | 2,500 |
+| `missnum_train` | `scripts.make_missing_number` on train K1-K3 (target and exact duplicates removed from the gazetteer, seed 20261217) | 600 |
 
-Grids are coarse on purpose and a value is taken from the middle of a flat region. Scores are mean `s`.
+Grids are coarse on purpose and a value is taken from the middle of a flat region. Scores are mean `s`. All sweep
+tables were run with the landmark radius still at 150 m (it was changed to 175 m afterwards, from the radius table
+itself), so their `defaults` rows are the 150 m configuration; the last table ("Final defaults") is the final 175 m
+configuration. The two differ by 0.0004 on `train3k`.
 
-## Constants and the evidence for them
+## Landmark radius (the choice that changed)
 
-### Landmark radius (GeoSPARQL `geof:distance` filter around the landmark), `train_K5`, n=508
+### Sweep: landmark radius (m), medoid vs nearest vs landmark point only
 
-| radius (m) | medoid | nearest | landmark point only |
+| setting | train_K5 |
+|---|---|
+| defaults | 0.9876 |
+| 80 medoid | 0.9506 |
+| 80 nearest | 0.9484 |
+| 100 medoid | 0.9621 |
+| 100 nearest | 0.9585 |
+| 125 medoid | 0.9736 |
+| 125 nearest | 0.9691 |
+| 150 medoid | 0.9876 |
+| 150 nearest | 0.9801 |
+| 175 medoid | 0.9859 |
+| 175 nearest | 0.9799 |
+| 200 medoid | 0.9817 |
+| 200 nearest | 0.9799 |
+| 250 medoid | 0.9735 |
+| 250 nearest | 0.9799 |
+| 400 medoid | 0.9478 |
+| 400 nearest | 0.9786 |
+| landmark point only | 0.9384 |
+
+
+The curve is sharp below 150 m and flat above it (medoid): .9506 (80), .9621 (100), .9736 (125), **.9876 (150)**,
+.9859 (175), .9817 (200), .9735 (250), .9478 (400); landmark point only .9384. 150 m is the generator's own rule
+(`Predlog.md` 3.2, landmark within 150 m of the target), so it is the train optimum by construction. The real test set
+contains a hand-collected part whose distances follow no generator, and a radius slightly above the optimum loses
+little where the optimum is sharp on the low side. The agreed rule was: if 175 m costs at most about 0.002 on
+`train_K5`, take 175 m. It costs **0.0017** (.9876 -> .9859), so the default is **175 m**. On dev, whose generator
+is the same 150 m rule, this costs 0.0006 overall (K5 .9889 -> .9851): the price of robustness, paid knowingly.
+Medoid beats nearest at every radius up to 200 m.
+
+## Sweep tables (final code, radius 150 m)
+
+### Sweep: Street margin
+
+| setting | train3k | train_stress | missnum_train |
 |---|---|---|---|
-| 80 | .9352 | .9340 | |
-| 100 | .9488 | .9459 | |
-| 125 | .9624 | .9586 | |
-| **150** | **.9844** | .9780 | |
-| 175 | .9830 | .9776 | |
-| 200 | .9796 | .9773 | |
-| 250 | .9712 | .9773 | |
-| 400 | .9454 | | |
-| none (return the landmark itself) | | | .9384 |
+| defaults | 0.9912 | 0.9899 | 0.9203 |
+| 0.15 | 0.9856 | 0.9847 | 0.9211 |
+| 0.3 | 0.9902 | 0.9879 | 0.9203 |
+| 0.45 | 0.9912 | 0.9899 | 0.9203 |
+| 0.6 | 0.9916 | 0.9899 | 0.9173 |
 
-Chosen: **150 m, medoid**. The optimum is sharp and sits exactly at the generator's rule (landmark within 150 m of the
-target, `Predlog.md` 3.2); 175 m is within 0.0014. This is the radius sensitivity requested (150 / 250 / 400 m:
-.9844 / .9712 / .9454). The real test is hand-written in part, so the optimum may be wider there; 150 m is what the spec says.
+### Sweep: Near-tie epsilon (and ties off)
 
-### Street margin (the IR top-1 record's street may trail the best street-only match by this much)
-
-| margin | train3k | train_stress | missnum_train |
+| setting | train3k | train_stress | missnum_train |
 |---|---|---|---|
-| 0.15 | .9816 | .9816 | .9259 |
-| 0.30 | .9893 | .9872 | .9219 |
-| **0.45** | **.9903** | **.9880** | .9219 |
-| 0.60 | .9879 | .9856 | .9206 |
+| defaults | 0.9912 | 0.9899 | 0.9203 |
+| 0.02 | 0.9912 | 0.9899 | 0.9203 |
+| 0.05 | 0.9912 | 0.9899 | 0.9203 |
+| 0.1 | 0.9912 | 0.9899 | 0.9203 |
+| ties off | 0.9911 | 0.9897 | 0.9192 |
 
-(The 0.30/0.45 rows are from the final code with `tie_eps` 0.05. The 0.15/0.60 rows were measured one step earlier,
-before the hard municipality filter on same-named streets was removed, and are shown for shape only.) Chosen **0.45**: a typo in the street name makes the street-only match
-unreliable, so an exact-number record of the IR top-1 street is accepted unless its street is clearly worse.
+### Sweep: Tie chain gap
 
-### Near-tie epsilon for the medoid (expected-loss choice among near-tied IR candidates)
-
-| eps | train3k | train_stress | missnum_train |
+| setting | train3k | train_stress | missnum_train |
 |---|---|---|---|
-| 0.02 | .9871 | | .9146 |
-| **0.05** | **.9903** | .9880 | .9219 |
-| 0.10 | .9893 | .9877 | .9250 |
+| defaults | 0.9912 | 0.9899 | 0.9203 |
+| 0.0 | 0.9909 | 0.9892 | 0.9220 |
+| 0.01 | 0.9912 | 0.9900 | 0.9202 |
+| 0.02 | 0.9912 | 0.9899 | 0.9203 |
+| 0.04 | 0.9909 | 0.9892 | 0.9220 |
 
-Chosen **0.05** (0.10 gains 0.003 on `missnum_train` and loses 0.001 on `train3k`; no reason to prefer it).
-Medoid off: `missnum_train` -0.002.
+### Sweep: Street entity gap (m)
 
-### Street entity: name + settlement + spatial gap
-
-The brief asked for `onStreet` "via normalized street name + municipality". Measured on train, splitting a street by
-municipality hurts: long streets (boulevards) cross municipality borders, so the neighbour numbers needed for
-interpolation sit under another entity. A street entity is therefore one normalised name inside one **settlement**,
-split where two stretches are further apart than a gap (two different streets with the same name). The municipalities
-of the members are attached to the entity (`gz:inMunicipality`, several allowed).
-
-| gap | missnum_train | train3k | train_K5 |
+| setting | train3k | train_K5 | missnum_train |
 |---|---|---|---|
-| name + municipality (no gap; measured one step earlier, same other constants) | .9162 | .9861 | .9844 |
-| 500 m | .9187 | .9872 | .9845 |
-| **1000 m** | **.9236** | .9866 | .9845 |
-| 2000 m | .9250 | .9866 | .9845 |
+| defaults | 0.9912 | 0.9876 | 0.9203 |
+| 500 | 0.9915 | 0.9876 | 0.9153 |
+| 1000 | 0.9912 | 0.9876 | 0.9203 |
+| 2000 | 0.9912 | 0.9876 | 0.9217 |
 
-Chosen **1000 m** (2000 m risks merging distinct same-named streets and gains 0.0014 on one set).
+### Sweep: Soft place boost (municipality / settlement)
 
-### Things that were tested and dropped ("simple before complex")
+| setting | train3k | train_stress | missnum_train |
+|---|---|---|---|
+| defaults | 0.9912 | 0.9899 | 0.9203 |
+| muni 0.1 | 0.9918 | 0.9895 | 0.9203 |
+| muni 0.3 | 0.9918 | 0.9815 | 0.9203 |
+| settlement 0.1 | 0.9912 | 0.9899 | 0.9203 |
+
+### Sweep: Place margin (settlement record vs same-named school)
+
+| setting | train3k | train_stress |
+|---|---|---|
+| defaults | 0.9912 | 0.9899 |
+| 0.0 | 0.9907 | 0.9887 |
+| 0.15 | 0.9912 | 0.9899 |
+| 0.3 | 0.9912 | 0.9899 |
+| 0.5 | 0.9912 | 0.9899 |
+| 0.8 | 0.9912 | 0.9899 |
+
+### Sweep: Exact-name street rule
+
+| setting | train3k | missnum_train |
+|---|---|---|
+| defaults | 0.9912 | 0.9203 |
+| off | 0.9900 | 0.8200 |
+
+
+## Other constants
+
+Reading the tables: the default is the row equal to `defaults`.
+
+- **Street margin 0.45**: higher margins gain a hair on `train3k` and lose on `missnum_train` (0.6: -0.003); 0.15
+  loses 0.006 on `train3k`.
+- **Tie epsilon 0.05** is only a cap now: the chain gap (0.02) always breaks first, so 0.02 / 0.05 / 0.1 are identical.
+  Ties off costs 0.001. The chain gap exists because a street's 18 records at 0.96 must not outvote the two exact POIs
+  at 1.0 ("Kaj Serdarot"); 0 and 0.04 are within 0.0007 on train and 0.02 keeps the 20-POI probe at 1.000.
+- **Street entity = name + settlement + 1000 m gap** (deviation from the brief's "name + municipality": boulevards
+  cross municipality borders). 500 m loses 0.005 on `missnum_train`, 2000 m gains 0.0014 and risks merging distinct
+  streets that share a name. Measured at the first version of this file: name + municipality scored .9162 on
+  `missnum_train` where name + settlement + 1000 m scored .9236.
+- **Soft municipality boost stays 0**: 0.1 gains .0006 on `train3k` and loses .0004 on `train_stress` (the stress set
+  appends wrong municipalities); 0.3 loses .0084 there. Settlement boost: no effect.
+- **Place margin 0.30**: 0 loses .0005 / .0012, every value from 0.15 to 0.8 is identical.
+- **Exact-name street rule stays on**: off, `missnum_train` falls from .9203 to .8200.
+
+
+## Tested and dropped earlier ("simple before complex")
 
 | idea | result on train | decision |
 |---|---|---|
-| soft municipality boost (`place_boost_muni`) 0.1 / 0.3 | train3k .9866 -> .9871 / .9871; **train_stress .9848 -> .9839 / .9757** (the stress set appends wrong municipalities) | **dropped (0)**; the place hierarchy is still used to order same-named streets |
-| settlement boost 0.1 | no change | dropped (0) |
-| extrapolate beyond the last number by the street's own step (max 100 / 200 / 400 / 1000 m) | `missnum_train` .9220 / .9206 / .9184 / .9171 vs .9219 | dropped |
-| exact-name street rule off (always trust the IR top-1 street) | `missnum_train` .9154 -> .8115 | **kept on**: it is the main fix for "Бул. Илинден 106 -> Булевар Асном 106" |
-| street-level fallback "centroid" vs "none" | identical | kept (fallback chain requirement; rarely reached) |
-| `near` field (POI names within R m as an IR field) | not built: the KG landmark query does the job (K5 .919 -> .989 on dev) | dropped |
+| extrapolate beyond the last number by the street's own step (100 / 200 / 400 / 1000 m) | `missnum_train` .9220 / .9206 / .9184 / .9171 vs .9219 | dropped (code removed) |
+| `near` field (POI names within R m as an IR field) | not built: the KG landmark query does the job (K5 .919 -> .985 on dev) | dropped |
+| municipality boost | see above | 0 |
 
-### Place margin (settlement record vs same-named school)
-
-A `place` record repeats its name in the `name` and `place` fields, so it beats a same-named school or shop
-("ОУ Гоце Делчев, Аеродром" resolved to the village). If the IR top-1 is a place record and a non-place candidate
-scores within `margin` of it, the non-place candidate is used.
-
-| place margin | train3k | train_stress |
-|---|---|---|
-| 0 | .9903 | .9880 |
-| 0.15 / 0.30 / 0.50 / 0.80 | .9904 | .9892 |
-
-Chosen **0.30** (flat plateau). A query that is only a municipality or settlement name bypasses this and gets its
-place record (`place_queries`).
-
-## Final constants (`HybridConfig`)
+## Final constants (`HybridConfig`, `kg.STREET_GAP_M`)
 
 ```
-max_streets 6          exact_name_streets True     street_margin 0.45     tie_eps 0.05     use_ties True
+max_streets 6          exact_name_streets True     street_margin 0.45     tie_eps 0.05  tie_gap 0.02  use_ties True
 place_margin 0.30      place_queries True          place_boost_muni 0     place_boost_settlement 0
-landmark_radius_m 150  landmark_candidates 5       landmark_policy medoid street_level centroid
-kg.STREET_GAP_M 1000
+landmark_radius_m 175  landmark_candidates 5       landmark_policy medoid street_level centroid
+kg.STREET_GAP_M 1000   hybrid.MAX_TIED 30 (systematic sample above it)
 ```
 
-## Remaining weaknesses (see `reports/p5_error_analysis.md`)
+Final defaults on the four tuning sets (`python -m scripts.tune_hybrid --sweep defaults`):
 
-- A typo in the street name **and** a missing house number (K2 on `missnum`: .846): no exact-name street exists, the IR
+| setting | train3k | train_K5 | train_stress | missnum_train |
+|---|---|---|---|---|
+| defaults | 0.9908 | 0.9859 | 0.9896 | 0.9203 |
+
+
+## Remaining weaknesses
+
+- A typo in the street name **and** a missing house number (K2 on `missnum`: .8475): no exact-name street exists, the IR
   decides the street, and a wrong street costs a full point.
-- K5 targets 90-150 m from the landmark that are not the medoid of the street objects near it.
+- K5 targets 90-175 m from the landmark that are not the medoid of the street objects near it.
 - Chain/branch POIs with identical names (K6).

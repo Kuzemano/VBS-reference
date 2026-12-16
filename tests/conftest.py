@@ -122,6 +122,12 @@ def synthetic_gazetteer() -> list[dict[str, Any]]:
             muni="Кисела Вода",
         )
     )
+    # a street whose records carry no house number at all
+    recs.append(make_rec("way/20", kind="street", name="Безброен", street="Безброен", lat=42.3, lon=21.7))
+    recs.append(make_rec("node/801", kind="poi", name="Книжара", street="Безброен", lat=42.3008, lon=21.7008))
+    recs.append(
+        make_rec("node/802", kind="poi", name="Пекара Класје", street="Безброен", lat=42.3004, lon=21.7004)
+    )
     # a village and a school with the same name in another municipality (the school must win "ОУ Гоце Делчев")
     recs.append(
         make_rec(

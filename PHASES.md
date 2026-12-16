@@ -9,7 +9,7 @@ Each phase ends with a **gate**: measurable acceptance criteria plus a `reviewer
 | P1 | Gazetteer extraction and audit | 3.5 h | data-engineer (+ architect at start) | P0 | ☑ (user spot-check pending) |
 | P2 | Query generator and leakage-safe splits | 3.0 h | data-engineer | P1 | ☑ |
 | P3 | Baseline, evaluation harness and Docker skeleton | 2.5 h | ml-engineer | P2 | ☑ (M1) |
-| P4 | Normalization and IR retrieval (**Pure IR submission**) | 3.0 h | ml-engineer (+ architect at start) | P3 | ☐ |
+| P4 | Normalization and IR retrieval (**Pure IR submission**) | 3.0 h | ml-engineer (+ architect at start) | P3 | ☑ (M2) |
 | P5 | Parser, house numbers, landmarks, fallbacks (**Hybrid**) | 3.0 h | ml-engineer | P4 | ☐ |
 | P6 | LightGBM reranker (*conditional*) | 2.0 h | ml-engineer (+ architect go/no-go) | P5 | ☐ |
 | P7 | Competition hardening and final Docker | 1.5 h | main + reviewer | P5 (P6 if kept) | ☐ |
@@ -162,6 +162,29 @@ P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates 
 - Dev score clearly above baseline, and no K-type worse than baseline.
 - Recall@50 reported (this sets the ceiling for P5/P6).
 - `--mode pure` uses only IR ranking (checked by `reviewer` against the Pure-phase rule).
+
+**Status (2026-12-16): done, M2 reached (commit 707aa1b).**
+- Design: `reports/p4_retrieval_design.md`. Tuning (train only): `reports/p4_tuning.md`.
+- **Pure IR** = BM25F + field-max char n-gram fusion; it is the default mode of the container.
+- Dev v2: **0.9786** vs b = 0.9354, paired CI [+0.033, +0.054]. Every K is better (K3 and K6 CIs include 0, means
+  positive). Held-out 0.9811. Recall@1/10/50 = .849/.964/.990. Stress set: 0.9719 vs 0.9192.
+- Reviewer: GATE PASS. Both conditions are fixed: graceful degradation (n-gram → BM25F only → baseline ranker →
+  centre) and real commit hashes in the log. The container output is byte-identical to local. A 3× gazetteer takes
+  7.4 s for 2,000 queries at 671 MB peak.
+- Pure-rule grey areas to declare in the submission write-up: the street-alias join on (street, municipality), the
+  settlement name:sq join, the municipality exonym table and the structural drop list. None of them uses coordinates;
+  rankings are invariant to coordinate shuffling.
+- **Dev is no longer pristine**: design choices were prototyped on a dev snapshot. For P5/P6 go/no-go decisions, also
+  use the stress set and a fresh check set.
+- **Carried forward to P5 (priority order):**
+  1. House number absent from the gazetteer (real-world common, never in dev). Leave-one-out on 915 dev address
+     queries drops 0.990 → 0.685, and 18% of top-1 land on another street. Fix: parse the number, prefer the
+     same street, interpolate. Add a "missing number" evaluation slice.
+  2. K5 (Acc@50 0.21): landmark resolution plus the `near` field (hybrid only).
+  3. `analyze` gaps: letter+digit glued (`Илинденска15`, `бр15`); `70а` vs `70` (emit both); `б.б.`, `б/б`;
+     `ulica_N` after `ул.`/`ul.`.
+  4. Place records doubling tf (name = settlement) beat same-named schools ("ОУ Гоце Делчев, Аеродром").
+  5. Make the street-alias join independent of the exact `kind` labels.
 
 ## P5: Parser, house numbers, landmarks, fallbacks, Hybrid (3.0 h)
 

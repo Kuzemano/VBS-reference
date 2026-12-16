@@ -108,3 +108,22 @@ Details: `experiments/EXPERIMENTS.md` (append-only log), `reports/p4_retrieval_d
 (technology map and declared grey areas), `reports/p5_tuning.md`, `reports/p5_error_analysis.md`.
 
 Map data © OpenStreetMap contributors, ODbL 1.0.
+
+## Real addresses (added 2026-12-16)
+
+50 addresses copied verbatim from Skopje organisations' own web pages (`data/real/`, method and sources in
+`data/real/COLLECTION_LOG.md`); truth = the organisation's OSM object, matched by name and checked against
+the published address. Scored once, with no tuning on it.
+
+| mode | score | Acc@50 | Acc@100 | Acc@500 | median d (m) |
+|---|---|---|---|---|---|
+| baseline | 0.7595 | 0.380 | 0.520 | 0.820 | 90.3 |
+| pure | 0.8880 | 0.780 | 0.840 | 0.880 | 10.1 |
+| hybrid | **0.9184** | 0.800 | 0.880 | 0.920 | 8.2 |
+
+Real data costs about 0.07 against dev (hybrid 0.9926). Misses (hybrid): 2 queries ending in
+"Република Северна Македонија" matched the government building ("Влада на Република Северна Македонија")
+instead of the address (both are exact when the country words are removed); 1 English address with a street
+spelling that differs from OSM (Kjurchiska); 1 village "Str.1 nn" address (Canyon Matka, 2 km); 1 hotel
+whose OSM node is 123 m from the address point; 3 `бб`/near misses with partial credit (89–347 m).
+Caveat: every row is an organisation mapped in OSM, so unmapped addresses are not measured.

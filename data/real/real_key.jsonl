@@ -48,3 +48,42 @@
 {"id": "real0048", "lat": 42.021069, "lon": 21.447895, "municipality": "Чаир", "kind": "clinic", "source": "https://imt.mk"}
 {"id": "real0049", "lat": 42.007196, "lon": 21.383408, "municipality": "Карпош", "kind": "ngo", "source": "https://mcms.mk/mk/contact.html"}
 {"id": "real0050", "lat": 42.007736, "lon": 21.386685, "municipality": "Карпош", "kind": "school", "source": "https://gon.mk/kontakt/"}
+{"id": "real0051", "lat": 41.984946, "lon": 21.469178, "municipality": "Аеродром", "kind": "pharmacy", "source": "https://www.zegin.com.mk/mk/apteki-vo-skopje"}
+{"id": "real0052", "lat": 41.987001, "lon": 21.462679, "municipality": "Аеродром", "kind": "pharmacy", "source": "https://www.zegin.com.mk/mk/apteki-vo-skopje"}
+{"id": "real0053", "lat": 41.981008, "lon": 21.457321, "municipality": "Аеродром", "kind": "pharmacy", "source": "https://www.zegin.com.mk/mk/apteki-vo-skopje"}
+{"id": "real0054", "lat": 42.014201, "lon": 21.457094, "municipality": "Гази Баба", "kind": "pharmacy", "source": "https://www.zegin.com.mk/mk/apteki-vo-skopje"}
+{"id": "real0055", "lat": 42.002637, "lon": 21.41144, "municipality": "Карпош", "kind": "pharmacy", "source": "https://www.zegin.com.mk/mk/apteki-vo-skopje"}
+{"id": "real0056", "lat": 41.986815, "lon": 21.4629, "municipality": "Аеродром", "kind": "bank", "source": "https://www.stb.com.mk/sb-lokacii/mreza-na-filijali/"}
+{"id": "real0057", "lat": 41.996286, "lon": 21.499009, "municipality": "Гази Баба", "kind": "bank", "source": "https://www.stb.com.mk/sb-lokacii/mreza-na-filijali/"}
+{"id": "real0058", "lat": 41.98876, "lon": 21.461199, "municipality": "Аеродром", "kind": "clinic", "source": "https://avicenalab.com.mk/"}
+{"id": "real0059", "lat": 41.997572, "lon": 21.404202, "municipality": "Карпош", "kind": "clinic", "source": "https://avicenalab.com.mk/"}
+{"id": "real0060", "lat": 42.004969, "lon": 21.402961, "municipality": "Карпош", "kind": "clinic", "source": "https://uipet.mk/"}
+{"id": "real0061", "lat": 41.990342, "lon": 21.405002, "municipality": "Карпош", "kind": "clinic", "source": "https://www.ukrzdkozle.mk/departments/apteka"}
+{"id": "real0062", "lat": 41.986718, "lon": 21.450108, "municipality": "Аеродром", "kind": "school", "source": "https://ooublazekoneski.edu.mk/kontakt/"}
+{"id": "real0063", "lat": 42.003633, "lon": 21.408771, "municipality": "Карпош", "kind": "school", "source": "https://veraciriviritrena.edu.mk/"}
+{"id": "real0064", "lat": 42.006169, "lon": 21.412563, "municipality": "Карпош", "kind": "school", "source": "https://orcenikolov.edu.mk/"}
+{"id": "real0065", "lat": 41.989251, "lon": 21.434701, "municipality": "Центар", "kind": "school", "source": "https://ooudimitarmiladinov.edu.mk/"}
+{"id": "real0066", "lat": 41.989181, "lon": 21.440606, "municipality": "Центар", "kind": "school", "source": "https://oou11oktomvricentar.edu.mk/"}
+{"id": "real0067", "lat": 41.990575, "lon": 21.438086, "municipality": "Центар", "kind": "school", "source": "https://skopje.gov.mk/mk/skopje/sredni-ucilista/"}
+{"id": "real0068", "lat": 41.983242, "lon": 21.435371, "municipality": "Кисела Вода", "kind": "school", "source": "https://veselicvetovi.mk/index.php/kontakt"}
+{"id": "real0069", "lat": 42.003366, "lon": 21.467631, "municipality": "Гази Баба", "kind": "school", "source": "https://gdr.mk/"}
+{"id": "real0070", "lat": 42.002301, "lon": 21.458538, "municipality": "Гази Баба", "kind": "school", "source": "http://www.fznh.ukim.edu.mk/"}
+{"id": "real0071", "lat": 42.006761, "lon": 21.44165, "municipality": "Чаир", "kind": "school", "source": "https://cair.gov.mk/ova_dir/ipkkf-fidani/"}
+{"id": "real0072", "lat": 41.999969, "lon": 21.452344, "municipality": "Гази Баба", "kind": "office", "source": "https://gazibaba.gov.mk/kontakt/"}
+{"id": "real0073", "lat": 41.995584, "lon": 21.499736, "municipality": "Гази Баба", "kind": "office", "source": "https://uvmk.gov.mk/%d0%ba%d0%be%d0%bd%d1%82%d0%b0%d0%ba%d1%82/"}
+{"id": "real0074", "lat": 41.994633, "lon": 21.410769, "municipality": "Карпош", "kind": "office", "source": "https://www.economy.gov.mk/"}
+{"id": "real0075", "lat": 41.99661, "lon": 21.434779, "municipality": "Центар", "kind": "office", "source": "https://ustavensud.mk/"}
+{"id": "real0076", "lat": 41.99756, "lon": 21.435883, "municipality": "Центар", "kind": "other", "source": "https://www.filharmonija.mk/kontakt/"}
+{"id": "real0077", "lat": 42.002505, "lon": 21.436122, "municipality": "Чаир", "kind": "other", "source": "https://www.museum.org.mk/"}
+{"id": "real0078", "lat": 41.999777, "lon": 21.420194, "municipality": "Центар", "kind": "other", "source": "https://skopje.gov.mk/mk/skopje/kulturni-ustanovi/"}
+{"id": "real0079", "lat": 41.99059, "lon": 21.447748, "municipality": "Аеродром", "kind": "company", "source": "https://neotel.mk"}
+{"id": "real0080", "lat": 41.996597, "lon": 21.480466, "municipality": "Гази Баба", "kind": "company", "source": "https://www.aic.mk"}
+{"id": "real0081", "lat": 41.989759, "lon": 21.486252, "municipality": "Гази Баба", "kind": "shop", "source": "https://lajka.com.mk/"}
+{"id": "real0082", "lat": 41.998819, "lon": 21.46135, "municipality": "Гази Баба", "kind": "shop", "source": "https://www.kamini.com.mk"}
+{"id": "real0083", "lat": 41.999113, "lon": 21.463836, "municipality": "Гази Баба", "kind": "shop", "source": "https://evropa.com.mk/prodavnici"}
+{"id": "real0084", "lat": 42.002161, "lon": 21.438689, "municipality": "Чаир", "kind": "shop", "source": "https://evropa.com.mk/prodavnici"}
+{"id": "real0085", "lat": 41.940943, "lon": 21.498934, "municipality": "Кисела Вода", "kind": "shop", "source": "https://www.pss.com.mk/"}
+{"id": "real0086", "lat": 41.967988, "lon": 21.467673, "municipality": "Кисела Вода", "kind": "shop", "source": "https://www.pss.com.mk/"}
+{"id": "real0087", "lat": 41.971955, "lon": 21.441969, "municipality": "Кисела Вода", "kind": "company", "source": "http://www.b-p.com.mk/kontakt"}
+{"id": "real0088", "lat": 41.992821, "lon": 21.465309, "municipality": "Аеродром", "kind": "hotel", "source": "https://hotelrussia.mk/mk/contact"}
+{"id": "real0089", "lat": 41.992227, "lon": 21.409619, "municipality": "Центар", "kind": "clinic", "source": "http://www.dentalclinic.mk/mk/contact"}

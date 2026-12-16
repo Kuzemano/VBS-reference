@@ -62,14 +62,18 @@ def _casefold_key(text: str) -> str:
 
 
 class Generator:
-    def __init__(self, records: list[Record], cfg: GenConfig) -> None:
+    def __init__(self, records: list[Record], cfg: GenConfig, slices: dict[str, str] | None = None) -> None:
+        """``slices`` (osm_id -> slice name) overrides the train/dev split; used by the hidden test set."""
         self.records = records
         self.cfg = cfg
         self.ctx = Context(records)
-        self.slices = assign_slices(records, cfg.seed, heldout=cfg.heldout, dev_fraction=cfg.dev_fraction)
-        self.pools: dict[str, dict[str, list[Record]]] = {
-            s: {k: [] for k in KTYPES} for s in (SLICE_TRAIN, SLICE_SEEN, SLICE_HELDOUT)
-        }
+        if slices is None:
+            self.slices = assign_slices(records, cfg.seed, heldout=cfg.heldout, dev_fraction=cfg.dev_fraction)
+            slice_names: tuple[str, ...] = (SLICE_TRAIN, SLICE_SEEN, SLICE_HELDOUT)
+        else:
+            self.slices = slices
+            slice_names = tuple(sorted(set(slices.values())))
+        self.pools: dict[str, dict[str, list[Record]]] = {s: {k: [] for k in KTYPES} for s in slice_names}
         for rec in sorted(records, key=lambda r: r["osm_id"]):
             for k in self.ctx.eligible_ktypes(rec):
                 self.pools[self.slices[rec["osm_id"]]][k].append(rec)
@@ -79,6 +83,10 @@ class Generator:
         self._seen_texts: set[str] = set()
         self._seen_canon: dict[str, str] = {}  # canonical text -> target osm_id
         self._variants: Counter[str] = Counter()
+
+    def _collides(self, text: str, key: str, canon: str, osm_id: str) -> bool:
+        """True if ``text`` repeats an earlier text or the canonical text of another target's query."""
+        return key in self._seen_texts or self._seen_canon.get(canon, osm_id) != osm_id
 
     # -- one K-type in one slice -------------------------------------------------------------------------
     def _fill(self, slice_name: str, k: str, quota: int, max_variants: int, out: list[Row]) -> None:
@@ -108,7 +116,7 @@ class Generator:
                 assert isinstance(res, Built)
                 key = _casefold_key(res.text)
                 canon = canonical_text(res.text)
-                if key in self._seen_texts or self._seen_canon.get(canon, rec["osm_id"]) != rec["osm_id"]:
+                if self._collides(res.text, key, canon, rec["osm_id"]):
                     self.text_collisions[slice_name] += 1
                     continue
                 self._seen_texts.add(key)

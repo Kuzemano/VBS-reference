@@ -1,0 +1,68 @@
+"""Zip the challenge hand-in from an explicit file list (git is not touched).
+
+    python -m scripts.make_submission [--out submission]
+
+Writes two zips:
+  submission_public.zip        release/public/ (data for everyone), reference/, Predlog.md
+  submission_teacher_only.zip  the hidden test set: input/, key.jsonl, TEST_README.md (never the seed)
+
+Run `python -m scripts.make_release --force` and `python -m scripts.make_test_set --force` first.
+"""
+
+import argparse
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PUBLIC = {
+    "data": ROOT / "release" / "public",
+    "reference": ROOT / "reference",
+    "Predlog.md": ROOT / "Predlog.md",
+}
+TEACHER_ONLY = {
+    "input": ROOT / "secret" / "test" / "input",
+    "key.jsonl": ROOT / "secret" / "test" / "key.jsonl",
+    "TEST_README.md": ROOT / "secret" / "test" / "TEST_README.md",
+}
+FORBIDDEN = ("test_seed",)  # the secret seed must never leave the machine
+SKIP = ("__pycache__", ".pyc", ".tmp")  # caches and leftovers are simply left out
+
+
+def files_of(name, path):
+    """(path inside the zip, file on disk) for a file or every file of a folder."""
+    if not path.exists():
+        sys.exit(f"missing: {path}")
+    if path.is_file():
+        return [(name, path)]
+    return [
+        (f"{name}/{p.relative_to(path).as_posix()}", p)
+        for p in sorted(path.rglob("*"))
+        if p.is_file() and not any(x in p.as_posix() for x in SKIP)
+    ]
+
+
+def make_zip(zip_path, parts):
+    entries = [e for name, path in parts.items() for e in files_of(name, path)]
+    bad = [arc for arc, _ in entries if any(f in arc for f in FORBIDDEN)]
+    if bad:
+        sys.exit(f"refusing to zip {bad}")
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        for arc, path in entries:
+            z.write(path, arc)
+    print(f"{zip_path.name}: {len(entries)} files, {zip_path.stat().st_size / 1e6:.1f} MB")
+    for arc, _ in entries:
+        print(f"  {arc}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=str(ROOT / "submission"))
+    out = Path(ap.parse_args().out)
+    out.mkdir(parents=True, exist_ok=True)
+    make_zip(out / "submission_public.zip", PUBLIC)
+    make_zip(out / "submission_teacher_only.zip", TEACHER_ONLY)
+
+
+if __name__ == "__main__":
+    main()

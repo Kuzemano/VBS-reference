@@ -27,6 +27,7 @@ dev = [
     "shapely>=2.2",
     "pytest>=9.2",
     "ruff>=0.17",
+    "pyshacl>=0.30",
 ]
 # LightGBM is deferred to Phase 6 (conditional reranker); add `rank = ["lightgbm"]` only if P6 goes ahead.
 

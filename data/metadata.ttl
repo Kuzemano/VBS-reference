@@ -1,0 +1,256 @@
+# DCAT-AP 3.0.0 metadata of the public part of the challenge "Најди ја адресата" (find the address).
+# Starts from the description in Predlog.md section 3.4 and extends it with the gazetteer, the dev set and
+# one distribution per published file.
+#
+# (c) OpenStreetMap contributors. The gazetteer, the queries and the answer keys are derived from OpenStreetMap
+# and are published under the Open Database License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+#
+# The domain r1.example.org is temporary (Predlog.md section 3.4); it is replaced once the data is hosted.
+# Each distribution has a marker comment line; scripts/make_release.py replaces it with dcat:byteSize and
+# spdx:checksum (SHA-256) of the published file. This tracked file is valid DCAT-AP without them.
+# Validated with pyshacl against the DCAT-AP 3.0.0 shapes (shapes.ttl, imports.ttl, range.ttl).
+
+@prefix dcat:    <http://www.w3.org/ns/dcat#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix foaf:    <http://xmlns.com/foaf/0.1/> .
+@prefix skos:    <http://www.w3.org/2004/02/skos/core#> .
+@prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+@prefix spdx:    <http://spdx.org/rdf/terms#> .
+@prefix adms:    <http://www.w3.org/ns/adms#> .
+@prefix geo:     <http://www.opengis.net/ont/geosparql#> .
+@prefix meta:    <https://r1.example.org/metadata/> .
+
+meta:catalog a dcat:Catalog ;
+    dcterms:title "Најди ја адресата – каталог"@mk ,
+        "Find the address – catalogue"@en ;
+    dcterms:description "Податочни множества за геолоцирање неуредни македонски адреси."@mk ,
+        "Datasets for geolocating messy Macedonian addresses in the City of Skopje."@en ;
+    dcterms:publisher meta:team ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    dcterms:license <https://opendatacommons.org/licenses/odbl/1-0/> ;
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> ;
+    dcat:dataset meta:gazetteer , meta:train , meta:dev , meta:test .
+
+meta:team a foaf:Agent ;
+    foaf:name "Тим R1" .
+
+# ---------------------------------------------------------------------------------------------------
+# Gazetteer (PUBLIC): the map every team searches, the same for all sets.
+# ---------------------------------------------------------------------------------------------------
+meta:gazetteer a dcat:Dataset ;
+    dcterms:title "Најди ја адресата – газетир на Град Скопје"@mk ,
+        "Find the address – gazetteer of the City of Skopje"@en ;
+    dcterms:description "Адреси, именувани објекти, улици и населени места во Град Скопје (10 општини), со хиерархија општина, населено место, улица, објект. Секој запис ги има ознаките од OSM, централна точка и, во gazetteer.ttl, целата геометрија (GeoSPARQL WKT)."@mk ,
+        "Addresses, named objects, streets and places of the City of Skopje (10 municipalities), as a hierarchy municipality, settlement, street, object. Every record keeps its OSM tags and a representative point; gazetteer.ttl adds the full geometry (GeoSPARQL WKT)."@en ;
+    dcterms:publisher meta:team ;
+    dcterms:creator meta:team ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    dcterms:source <https://download.geofabrik.de/europe/macedonia.html> ;
+    dcterms:provenance meta:gazetteer-provenance ;
+    dcterms:accessRights <http://publications.europa.eu/resource/authority/access-right/PUBLIC> ;
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> ,
+        <http://publications.europa.eu/resource/authority/language/SQI> ;
+    dcterms:spatial meta:skopje ;
+    dcat:theme <http://publications.europa.eu/resource/authority/data-theme/REGI> ;
+    dcat:keyword "геокодирање"@mk , "газетир"@mk , "geocoding"@en , "gazetteer"@en ,
+        "OpenStreetMap"@en , "Skopje"@en , "GeoSPARQL"@en ;
+    dcat:version "1.0" ;
+    dcat:distribution meta:gazetteer-jsonl , meta:gazetteer-ttl .
+
+meta:gazetteer-provenance a dcterms:ProvenanceStatement ;
+    rdfs:label "Изведено од извадокот macedonia-261212.osm.pbf од Geofabrik (податоци од 2026-12-12T21:21:21Z, SHA-256 6e1bcea4fc2f0cce0d398f02fd0c62a4e8f6fce3a5a5748ef594e10681c41a78), замрзнат на тој датум. Објектите во границата на Град Скопје се добиени со pyosmium и shapely; без објавени промени на изворните ознаки; мешаното писмо во називите е нормализирано (Cкoпje во Скопје)."@mk ,
+        "Derived from the Geofabrik extract macedonia-261212.osm.pbf (data of 2026-12-12T21:21:21Z, SHA-256 6e1bcea4fc2f0cce0d398f02fd0c62a4e8f6fce3a5a5748ef594e10681c41a78), frozen at that date. Objects inside the City of Skopje boundary were extracted with pyosmium and shapely; original tags are kept; mixed-script names are normalised (Cкoпje to Скопје)."@en .
+
+meta:gazetteer-jsonl a dcat:Distribution ;
+    dcterms:title "gazetteer.jsonl"@en ;
+    dcterms:description "Газетир, еден JSON-запис по ред."@mk ,
+        "Gazetteer, one JSON record per line."@en ;
+    dcat:accessURL <https://r1.example.org/download/> ;
+    dcat:downloadURL <https://r1.example.org/download/gazetteer/gazetteer.jsonl> ;
+    dcterms:license <https://opendatacommons.org/licenses/odbl/1-0/> ;
+    dcterms:rights meta:osm-rights ;
+    dcterms:format <https://jsonlines.org/> ;
+    dcat:mediaType <https://www.iana.org/assignments/media-types/application/x-ndjson> ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    # @@FACTS:gazetteer/gazetteer.jsonl@@
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> .
+
+meta:gazetteer-ttl a dcat:Distribution ;
+    dcterms:title "gazetteer.ttl"@en ;
+    dcterms:description "Истиот газетир како RDF (Turtle) со целата геометрија како GeoSPARQL WKT."@mk ,
+        "The same gazetteer as RDF (Turtle) with the full geometry as GeoSPARQL WKT."@en ;
+    dcat:accessURL <https://r1.example.org/download/> ;
+    dcat:downloadURL <https://r1.example.org/download/gazetteer/gazetteer.ttl> ;
+    dcterms:license <https://opendatacommons.org/licenses/odbl/1-0/> ;
+    dcterms:rights meta:osm-rights ;
+    dcterms:format <http://publications.europa.eu/resource/authority/file-type/RDF_TURTLE> ;
+    dcat:mediaType <https://www.iana.org/assignments/media-types/text/turtle> ;
+    dcterms:conformsTo <http://www.opengis.net/ont/geosparql> ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    # @@FACTS:gazetteer/gazetteer.ttl@@
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> .
+
+# ---------------------------------------------------------------------------------------------------
+# Training set (PUBLIC)
+# ---------------------------------------------------------------------------------------------------
+meta:train a dcat:Dataset ;
+    dcterms:title "Најди ја адресата – тренинг множество"@mk ,
+        "Find the address – training set"@en ;
+    dcterms:description "Барања изведени од реални објекти во OpenStreetMap, со точни координати (клуч за оценување), и газетир на Град Скопје."@mk ,
+        "Queries generated from real OpenStreetMap objects, with exact coordinates (answer key), plus the gazetteer of the City of Skopje."@en ;
+    dcterms:publisher meta:team ;
+    dcterms:creator meta:team ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    dcterms:source <https://download.geofabrik.de/europe/macedonia.html> ;
+    dcterms:provenance meta:train-provenance ;
+    dcterms:accessRights <http://publications.europa.eu/resource/authority/access-right/PUBLIC> ;
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> ,
+        <http://publications.europa.eu/resource/authority/language/SQI> ;
+    dcterms:spatial meta:skopje ;
+    dcat:theme <http://publications.europa.eu/resource/authority/data-theme/REGI> ;
+    dcat:keyword "геокодирање"@mk , "geocoding"@en , "OpenStreetMap"@en , "synthetic queries"@en ;
+    dcat:version "1.0" ;
+    dcat:distribution meta:train-jsonl , meta:train-key-jsonl .
+
+meta:train-provenance a dcterms:ProvenanceStatement ;
+    rdfs:label "Извадок од OSM на фиксен датум (2026-12-12); барањата се генерирани според објавените правила К1–К7 од целни објекти во газетирот; целните објекти на тренингот не се цел на ниедно барање од развојното или тест-множеството."@mk ,
+        "OSM extract of a fixed date (2026-12-12); queries are generated by the published rules K1-K7 from target objects in the gazetteer; training targets are never targets of a development or test query."@en .
+
+meta:train-jsonl a dcat:Distribution ;
+    dcterms:title "train.jsonl"@en ;
+    dcterms:description "Тренинг-барања: {id, text}, едно по ред."@mk ,
+        "Training queries: {id, text}, one per line."@en ;
+    dcat:accessURL <https://r1.example.org/download/> ;
+    dcat:downloadURL <https://r1.example.org/download/train.jsonl> ;
+    dcterms:license <https://opendatacommons.org/licenses/odbl/1-0/> ;
+    dcterms:rights meta:osm-rights ;
+    dcterms:format <https://jsonlines.org/> ;
+    dcat:mediaType <https://www.iana.org/assignments/media-types/application/x-ndjson> ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    # @@FACTS:train.jsonl@@
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> .
+
+meta:train-key-jsonl a dcat:Distribution ;
+    dcterms:title "train_key.jsonl"@en ;
+    dcterms:description "Клуч за оценување на тренингот: точни координати, вид К1–К7 и измени."@mk ,
+        "Answer key of the training set: exact coordinates, type K1-K7 and applied edits."@en ;
+    dcat:accessURL <https://r1.example.org/download/> ;
+    dcat:downloadURL <https://r1.example.org/download/train_key.jsonl> ;
+    dcterms:license <https://opendatacommons.org/licenses/odbl/1-0/> ;
+    dcterms:rights meta:osm-rights ;
+    dcterms:format <https://jsonlines.org/> ;
+    dcat:mediaType <https://www.iana.org/assignments/media-types/application/x-ndjson> ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    # @@FACTS:train_key.jsonl@@
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> .
+
+# ---------------------------------------------------------------------------------------------------
+# Development set (PUBLIC)
+# ---------------------------------------------------------------------------------------------------
+meta:dev a dcat:Dataset ;
+    dcterms:title "Најди ја адресата – развојно множество"@mk ,
+        "Find the address – development set"@en ;
+    dcterms:description "Барања од други целни објекти отколку тренингот, со клуч за оценување; за подесување и споредба на решенијата."@mk ,
+        "Queries from target objects different from the training set, with an answer key; for tuning and comparing solutions."@en ;
+    dcterms:publisher meta:team ;
+    dcterms:creator meta:team ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    dcterms:source <https://download.geofabrik.de/europe/macedonia.html> ;
+    dcterms:provenance meta:dev-provenance ;
+    dcterms:accessRights <http://publications.europa.eu/resource/authority/access-right/PUBLIC> ;
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> ,
+        <http://publications.europa.eu/resource/authority/language/SQI> ;
+    dcterms:spatial meta:skopje ;
+    dcat:theme <http://publications.europa.eu/resource/authority/data-theme/REGI> ;
+    dcat:keyword "геокодирање"@mk , "geocoding"@en , "OpenStreetMap"@en , "synthetic queries"@en ;
+    dcat:version "1.0" ;
+    dcat:distribution meta:dev-jsonl , meta:dev-key-jsonl .
+
+meta:dev-provenance a dcterms:ProvenanceStatement ;
+    rdfs:label "Исто како тренингот (2026-12-12), но со целни објекти што ги нема во тренингот."@mk ,
+        "Same procedure as the training set (2026-12-12), with target objects that do not occur in the training set."@en .
+
+meta:dev-jsonl a dcat:Distribution ;
+    dcterms:title "dev.jsonl"@en ;
+    dcterms:description "Развојни барања: {id, text}, едно по ред."@mk ,
+        "Development queries: {id, text}, one per line."@en ;
+    dcat:accessURL <https://r1.example.org/download/> ;
+    dcat:downloadURL <https://r1.example.org/download/dev.jsonl> ;
+    dcterms:license <https://opendatacommons.org/licenses/odbl/1-0/> ;
+    dcterms:rights meta:osm-rights ;
+    dcterms:format <https://jsonlines.org/> ;
+    dcat:mediaType <https://www.iana.org/assignments/media-types/application/x-ndjson> ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    # @@FACTS:dev.jsonl@@
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> .
+
+meta:dev-key-jsonl a dcat:Distribution ;
+    dcterms:title "dev_key.jsonl"@en ;
+    dcterms:description "Клуч за оценување на развојното множество."@mk ,
+        "Answer key of the development set."@en ;
+    dcat:accessURL <https://r1.example.org/download/> ;
+    dcat:downloadURL <https://r1.example.org/download/dev_key.jsonl> ;
+    dcterms:license <https://opendatacommons.org/licenses/odbl/1-0/> ;
+    dcterms:rights meta:osm-rights ;
+    dcterms:format <https://jsonlines.org/> ;
+    dcat:mediaType <https://www.iana.org/assignments/media-types/application/x-ndjson> ;
+    dcterms:issued "2026-12-16"^^xsd:date ;
+    dcterms:modified "2026-12-16"^^xsd:date ;
+    # @@FACTS:dev_key.jsonl@@
+    dcterms:language <http://publications.europa.eu/resource/authority/language/MKD> .
+
+# ---------------------------------------------------------------------------------------------------
+# Test set (NON_PUBLIC): kept by the teacher; no distribution is published.
+# ---------------------------------------------------------------------------------------------------
+meta:test a dcat:Dataset ;
+    dcterms:title "Најди ја адресата – тест множество"@mk ,
+        "Find the address – test set"@en ;
+    dcterms:description "Скриено множество за евалуација, вклучително реални адреси; се предава само на наставникот."@mk ,
+        "Hidden evaluation set, including real addresses; handed to the teacher only."@en ;
+    dcterms:publisher meta:team ;
+    dcterms:accessRights <http://publications.europa.eu/resource/authority/access-right/NON_PUBLIC> .
+
+# ---------------------------------------------------------------------------------------------------
+# Shared resources
+# ---------------------------------------------------------------------------------------------------
+meta:osm-rights a dcterms:RightsStatement ;
+    rdfs:label "© OpenStreetMap contributors"@en ;
+    rdfs:seeAlso <https://www.openstreetmap.org/copyright> .
+
+meta:skopje a dcterms:Location ;
+    skos:prefLabel "Град Скопје"@mk , "City of Skopje"@en ;
+    dcat:centroid "POINT(21.431888 41.996205)"^^geo:wktLiteral ;
+    dcat:bbox "POLYGON((21.168723 41.913131, 21.587319 41.913131, 21.587319 42.114098, 21.168723 42.114098, 21.168723 41.913131))"^^geo:wktLiteral .
+
+<https://opendatacommons.org/licenses/odbl/1-0/> a dcterms:LicenseDocument .
+<http://publications.europa.eu/resource/authority/access-right/PUBLIC> a dcterms:RightsStatement .
+<http://publications.europa.eu/resource/authority/access-right/NON_PUBLIC> a dcterms:RightsStatement .
+<http://publications.europa.eu/resource/authority/data-theme/REGI> a skos:Concept ;
+    skos:prefLabel "Regions and cities"@en .
+<http://publications.europa.eu/resource/authority/language/MKD> a dcterms:LinguisticSystem .
+<http://publications.europa.eu/resource/authority/language/SQI> a dcterms:LinguisticSystem .
+<http://publications.europa.eu/resource/authority/file-type/RDF_TURTLE> a dcterms:MediaTypeOrExtent .
+<https://jsonlines.org/> a dcterms:MediaTypeOrExtent ;
+    rdfs:label "JSON Lines"@en .
+<https://www.iana.org/assignments/media-types/application/x-ndjson> a dcterms:MediaType .
+<https://www.iana.org/assignments/media-types/text/turtle> a dcterms:MediaType .
+<http://www.opengis.net/ont/geosparql> a dcterms:Standard ;
+    dcterms:title "OGC GeoSPARQL"@en .
+<https://r1.example.org/download/> a rdfs:Resource .
+<https://download.geofabrik.de/europe/macedonia.html> a dcat:Dataset ;
+    dcterms:title "OpenStreetMap – извадок за Северна Македонија (Geofabrik)"@mk ,
+        "OpenStreetMap – extract for North Macedonia (Geofabrik)"@en ;
+    dcterms:description "Изворни OSM-податоци, © OpenStreetMap contributors, ODbL 1.0. Користена датотека: macedonia-261212.osm.pbf (податоци од 2026-12-12T21:21:21Z)."@mk ,
+        "Original OSM data, © OpenStreetMap contributors, ODbL 1.0. File used: macedonia-261212.osm.pbf (data of 2026-12-12T21:21:21Z)."@en ;
+    dcterms:license <https://opendatacommons.org/licenses/odbl/1-0/> ;
+    dcterms:identifier "macedonia-261212.osm.pbf" .

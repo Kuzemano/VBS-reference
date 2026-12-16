@@ -5,4 +5,5 @@ osmium==4.4.0
 shapely==2.2.0
 pytest==9.2.0
 ruff==0.17.7
+pyshacl==0.40.2  # DCAT-AP SHACL validation of data/metadata.ttl (dev only; not in the image)
 # lightgbm: deferred to Phase 6 (conditional reranker).

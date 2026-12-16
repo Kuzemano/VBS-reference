@@ -37,3 +37,4 @@ credentials*.json
 # Challenge secrets and release packages (never commit, never publish the private part)
 /secret/
 /release/
+/submission/

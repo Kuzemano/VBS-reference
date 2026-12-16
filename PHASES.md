@@ -188,6 +188,12 @@ P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates 
 
 ## P5: Parser, house numbers, landmarks, fallbacks, Hybrid (3.0 h)
 
+> **Decision (2026-12-16, user):** Hybrid = **IR + Knowledge Graph**, using declared technologies only (Predlog §4.2).
+> IR (P4 PureRetriever) supplies candidates. The KG (rdflib graph of the gazetteer, SPARQL queries with a custom
+> distance function) does hierarchy, house-number and landmark resolution. The rule-based parser is part of the KG
+> approach, as in Predlog's KG row. New runtime dependency: `rdflib` (pure Python, offline). Nothing outside IR or KG
+> may rank; helpers only do I/O, fixed-table transliteration and distance computation.
+
 **Tasks**
 - Rule-based parser (number formats, `бб`, landmark after `до/кај/спроти/зад`, place mentions, street remainder). Unit tests from real-looking examples.
 - Resolution: exact street+number match, then same-street interpolation / nearest number, then landmark logic (K5), then soft place boost,

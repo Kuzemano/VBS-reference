@@ -145,7 +145,11 @@ Both share one codebase and are chosen with a flag (`--mode pure|hybrid`) so the
   generator's patterns. Revisit only after everything else is done.
 - **Dense / bi-encoder retrieval**: try it only if error analysis shows misses that character n-grams can't catch
   (semantic paraphrases). The generated noise is mostly orthographic, where n-grams are strong.
-- **GNN, full RDF/SPARQL pipeline**: geo logic in Python over shapely/numpy gives the same "near X" behaviour more cheaply.
+- **GNN**: out of scope.
+- ~~Full RDF/SPARQL pipeline~~: **reversed on 2026-12-16 by user decision.** The Hybrid must be built from declared
+  technologies (Predlog §4.2), so it is **IR + Knowledge Graph**: rule-based parsing, an rdflib graph of the gazetteer
+  (from `gazetteer.ttl` when present, else built from jsonl), and SPARQL resolution of hierarchy, house number and
+  landmark radius, with a custom GeoSPARQL-style distance function. See PHASES.md P5.
 - Extending beyond Skopje (§7 of the proposal).
 
 ## 7. Risks and mitigations

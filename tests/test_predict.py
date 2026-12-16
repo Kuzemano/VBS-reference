@@ -130,12 +130,19 @@ def test_empty_and_missing_text_use_fallback_centre(tmp_path: Path) -> None:
         json.dumps({"id": "e5", "text": 123}),
         _q("nomatch", "qqqq wwww"),
     ]
-    stats, rows, _ = _run(_make_input(tmp_path, lines), tmp_path / "out")
+    stats, rows, _ = _run(_make_input(tmp_path, lines), tmp_path / "out", mode="pure")
     assert [r["id"] for r in rows] == ["e1", "e2", "e3", "e4", "e5", "nomatch"]
     assert all((r["lat"], r["lon"]) == GAZ_CENTRE for r in rows)
     assert all("osm_id" not in r for r in rows)
     assert stats.n_fallback_empty == 5
     assert stats.n_fallback_nomatch == 1
+    # hybrid (the default) resolves "no match" inside its own street -> municipality -> city chain, so the
+    # run-level no-match counter stays 0 but the row still lands on a city-level point without an osm_id
+    stats, rows, _ = _run(_make_input(tmp_path / "h", lines), tmp_path / "out_h", mode="hybrid")
+    assert [r["id"] for r in rows] == ["e1", "e2", "e3", "e4", "e5", "nomatch"]
+    assert all((r["lat"], r["lon"]) == GAZ_CENTRE for r in rows[:5])
+    assert "osm_id" not in rows[5]
+    assert stats.n_fallback_empty == 5
 
 
 def test_fallback_centre_is_median_of_address_and_poi() -> None:
@@ -277,21 +284,21 @@ def test_cli_defaults_from_env_vars(tmp_path: Path) -> None:
     assert "ms/query" in proc.stderr
 
 
-def test_hybrid_mode_is_implemented_and_pure_stays_the_default(tmp_path: Path) -> None:
+def test_hybrid_mode_is_implemented_and_is_the_default(tmp_path: Path) -> None:
     """P5: hybrid (IR + knowledge graph) runs; an unknown mode is still rejected loudly."""
     inp = _make_input(tmp_path, [_q("a", "Рамстор")])
     assert predict.main(["--input", str(inp), "--output", str(tmp_path / "o"), "--mode", "hybrid"]) == 0
     assert (
         json.loads((tmp_path / "o" / "predictions.jsonl").read_text(encoding="utf-8"))["osm_id"] == "node/3"
     )
-    assert predict.DEFAULT_MODE == "pure"
+    assert predict.DEFAULT_MODE == "hybrid"
     with pytest.raises(NotImplementedError, match="not implemented yet"):
         predict.run(inp, tmp_path / "o2", "bogus")
 
 
-def test_default_mode_is_pure() -> None:
-    assert predict.DEFAULT_MODE == "pure"
-    assert predict.run.__defaults__ is not None and predict.run.__defaults__[0] == "pure"
+def test_default_mode_is_hybrid() -> None:
+    assert predict.DEFAULT_MODE == "hybrid"
+    assert predict.run.__defaults__ is not None and predict.run.__defaults__[0] == "hybrid"
 
 
 @pytest.mark.parametrize("mode", ["pure", "baseline", "hybrid"])
@@ -648,9 +655,12 @@ def test_candidates_cap_at_k(tmp_path: Path) -> None:
     gaz = [_rec(f"node/{i}", None, "Македонија", str(i), "Центар", 42.0 + i * 1e-4, 21.4) for i in range(80)]
     inp = _make_input(tmp_path, [_q("a", "Македонија")], gaz=gaz)
     cand = tmp_path / "c.jsonl"
-    predict.run(inp, tmp_path / "o", candidates_out=cand)
+    predict.run(inp, tmp_path / "o", "pure", candidates_out=cand)
     row = json.loads(cand.read_text(encoding="utf-8"))
     assert len(row["candidates"]) == 50
+    # hybrid writes its resolved point first, then the IR top-50 it chose from
+    predict.run(inp, tmp_path / "o", "hybrid", candidates_out=cand)
+    assert len(json.loads(cand.read_text(encoding="utf-8"))["candidates"]) == 51
     predict.run(inp, tmp_path / "o", "baseline", candidates_out=cand)
     assert len(json.loads(cand.read_text(encoding="utf-8"))["candidates"]) == 50
 

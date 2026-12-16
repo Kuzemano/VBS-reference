@@ -5,11 +5,11 @@
 Reads ``<input>/queries.jsonl`` and ``<input>/gazetteer/gazetteer.jsonl`` (indexed at startup; no build
 artifacts are ever used at runtime) and writes ``<output>/predictions.jsonl``.
 
-Modes: ``pure`` (default, the Pure-IR submission: BM25F + n-gram TF-IDF, see ``geoloc.retrieval.pure``),
-``baseline`` (the frozen Predlog 4.1 BM25 reference) and ``hybrid`` (P5: IR candidates + a knowledge graph
-of the
-gazetteer queried with SPARQL, see ``geoloc.hybrid`` and ``geoloc.kg``). Degradation: a hybrid failure falls
-back to the pure ranking (per query or for the whole run), then to the baseline ranker, then to the centre.
+Modes: ``hybrid`` (default since M3, the Hybrid submission: IR candidates + a knowledge graph of the
+gazetteer queried with SPARQL, see ``geoloc.hybrid`` and ``geoloc.kg``), ``pure`` (the Pure-IR submission:
+BM25F + n-gram TF-IDF, see ``geoloc.retrieval.pure``) and ``baseline`` (the frozen Predlog 4.1 BM25
+reference). Degradation: a hybrid failure falls back to the pure ranking (per query or for the whole
+run), then to the baseline ranker, then to the centre.
 
 Output contract (enforced in :func:`build_predictions`, not merely hoped for):
 
@@ -49,7 +49,7 @@ log = logging.getLogger("geoloc.predict")
 
 MODES = ("baseline", "pure", "hybrid")
 IMPLEMENTED_MODES = ("baseline", "pure", "hybrid")
-DEFAULT_MODE = "pure"
+DEFAULT_MODE = "hybrid"
 DEFAULT_VARIANT = (
     "D"  # step of the ablation ladder (geoloc.retrieval.pure.LADDER); D is the production setting
 )

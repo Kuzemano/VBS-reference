@@ -219,10 +219,10 @@ def test_pure_mode_contract(tmp_path: Path) -> None:
     assert stats.n_duplicates == 1
 
 
-def test_pure_mode_default_cli_matches_explicit(tmp_path: Path) -> None:
+def test_default_cli_mode_matches_explicit_hybrid(tmp_path: Path) -> None:
     inp = _input(tmp_path, GAZ, QUERIES)
     assert predict.main(["--input", str(inp), "--output", str(tmp_path / "a")]) == 0
-    assert predict.main(["--input", str(inp), "--output", str(tmp_path / "b"), "--mode", "pure"]) == 0
+    assert predict.main(["--input", str(inp), "--output", str(tmp_path / "b"), "--mode", "hybrid"]) == 0
     assert (tmp_path / "a" / "predictions.jsonl").read_bytes() == (
         tmp_path / "b" / "predictions.jsonl"
     ).read_bytes()

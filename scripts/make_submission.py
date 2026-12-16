@@ -8,7 +8,7 @@ Writes two zips:
   submission_data_teacher_only.zip  all data: the OSM .pbf (starting point), gazetteer, all query sets,
                                     real addresses, metadata (teacher only: it holds the real test addresses)
   submission_teacher_only.zip  the hidden test set: input/, key.jsonl, TEST_README.md (never the seed)
-  submission_for_teacher.zip   public + teacher-only + the original OSM .pbf, in one zip (teacher only)
+  submission_for_teacher.zip   public + teacher-only + a link to the OSM .pbf, in one zip (teacher only)
 
 Run `python -m scripts.make_release --force` and `python -m scripts.make_test_set --force` first.
 """
@@ -30,11 +30,12 @@ CODE_AND_RESULTS = {
                  ".dockerignore", "pyproject.toml", "requirements.txt", "requirements-dev.txt",
                  "requirements.lock.txt", "README.md", "CODE_WALKTHROUGH.md", "Predlog.md")
 }  # fmt: skip
-# Everything the teacher needs in one zip: the public package, the hidden test set and the original OSM
-# extract (the starting point of all data). Unzipped, it has the layout TEST_README.md describes.
+# Everything the teacher needs in one zip: the public package, the hidden test set and where to download the
+# original OSM extract (the starting point of all data). Unzipped, it has the layout TEST_README.md describes.
 FOR_TEACHER = {
     **PUBLIC,
-    "data/source/macedonia-261212.osm.pbf": ROOT / "data" / "macedonia-261212.osm.pbf",
+    # the 30 MB .pbf would break the 32 MB upload limit: a note with its download link and checksums instead
+    "data/source/README.md": ROOT / "data" / "SOURCE_PBF.md",
 }
 # All data, from the frozen OSM extract (the starting point) to every derived set. data/real/ is test-only,
 # so this zip is for the teacher only.

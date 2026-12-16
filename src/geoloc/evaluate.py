@@ -32,9 +32,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from geoloc.geo import as_finite_float, haversine_m, is_valid_coord
+from geoloc.geo import score_from_distance as _score
 
-FULL_CREDIT_M: float = 50.0
-ZERO_CREDIT_M: float = 1000.0
 ACC_THRESHOLDS_M: tuple[int, ...] = (50, 100, 500)
 
 
@@ -45,14 +44,7 @@ def score_from_distance(d: float) -> float:
     (None, NaN, negative values, non-numbers) also score 0.
     """
     f = as_finite_float(d)
-    if f is None or f < 0:
-        return 0.0
-    d = f
-    if d <= FULL_CREDIT_M:
-        return 1.0
-    if d >= ZERO_CREDIT_M:
-        return 0.0
-    return 1.0 - (d - FULL_CREDIT_M) / (ZERO_CREDIT_M - FULL_CREDIT_M)
+    return 0.0 if f is None or f < 0 else _score(f)
 
 
 @dataclass
@@ -63,12 +55,6 @@ class SliceStats:
     score: float
     acc: dict[int, float]
     median_d: float
-
-    def as_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"n": self.n, "score": self.score, "median_d": self.median_d}
-        for t, v in self.acc.items():
-            out[f"acc@{t}"] = v
-        return out
 
 
 @dataclass
@@ -92,6 +78,20 @@ def _slice(distances: list[float], scores: list[float]) -> SliceStats:
         return SliceStats(n=0, score=0.0, acc={t: 0.0 for t in ACC_THRESHOLDS_M}, median_d=math.inf)
     acc = {t: sum(1 for d in distances if d <= t) / n for t in ACC_THRESHOLDS_M}
     return SliceStats(n=n, score=sum(scores) / n, acc=acc, median_d=statistics.median(distances))
+
+
+def _by_field(
+    per_query: list[dict[str, Any]], name: str, *, skip_none: bool = False
+) -> dict[str, SliceStats]:
+    """Slice statistics per value of ``name``, sorted by value (``skip_none``: ignore rows without one)."""
+    buckets: dict[str, tuple[list[float], list[float]]] = defaultdict(lambda: ([], []))
+    for q in per_query:
+        if skip_none and q[name] is None:
+            continue
+        ds, ss = buckets[str(q[name])]
+        ds.append(q["d"])
+        ss.append(q["s"])
+    return {k: _slice(*buckets[k]) for k in sorted(buckets)}
 
 
 def _id_key(val: Any) -> str:
@@ -163,25 +163,10 @@ def evaluate(
             row[g] = r.get(g)
         per_query.append(row)
 
-    by_k: dict[str, tuple[list[float], list[float]]] = defaultdict(lambda: ([], []))
-    for q in per_query:
-        if q["ktype"] is not None:
-            ds, ss = by_k[str(q["ktype"])]
-            ds.append(q["d"])
-            ss.append(q["s"])
-    by_group: dict[str, dict[str, SliceStats]] = {}
-    for g in group_fields:
-        buckets: dict[str, tuple[list[float], list[float]]] = defaultdict(lambda: ([], []))
-        for q in per_query:
-            ds, ss = buckets[str(q[g])]
-            ds.append(q["d"])
-            ss.append(q["s"])
-        by_group[g] = {k: _slice(*buckets[k]) for k in sorted(buckets)}
-
     return EvalResult(
         overall=_slice(distances, scores),
-        by_ktype={k: _slice(*by_k[k]) for k in sorted(by_k)},
-        by_group=by_group,
+        by_ktype=_by_field(per_query, "ktype", skip_none=True),
+        by_group={g: _by_field(per_query, g) for g in group_fields},
         n_missing=n_missing,
         n_invalid=n_invalid,
         n_duplicate=n_duplicate,
@@ -301,20 +286,18 @@ def compute_recall(
             ranks.append(None)
         else:
             ranks.append(candidate_hit_rank(r, cs))
-    by_k: dict[str, list[int | None]] = defaultdict(list)
-    for r, rk in zip(key_rows, ranks, strict=True):
-        if r.get("ktype") is not None:
-            by_k[str(r["ktype"])].append(rk)
-    by_group: dict[str, dict[str, RecallSlice]] = {}
-    for g in group_fields:
+
+    def by_field(name: str, *, skip_none: bool = False) -> dict[str, RecallSlice]:
         buckets: dict[str, list[int | None]] = defaultdict(list)
         for r, rk in zip(key_rows, ranks, strict=True):
-            buckets[str(r.get(g))].append(rk)
-        by_group[g] = {k: _recall_slice(buckets[k], ks) for k in sorted(buckets)}
+            if not (skip_none and r.get(name) is None):
+                buckets[str(r.get(name))].append(rk)
+        return {k: _recall_slice(buckets[k], ks) for k in sorted(buckets)}
+
     return RecallResult(
         overall=_recall_slice(ranks, ks),
-        by_ktype={k: _recall_slice(by_k[k], ks) for k in sorted(by_k)},
-        by_group=by_group,
+        by_ktype=by_field("ktype", skip_none=True),
+        by_group={g: by_field(g) for g in group_fields},
         n_no_candidates=n_missing,
         ranks=ranks,
     )

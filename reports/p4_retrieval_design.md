@@ -23,7 +23,7 @@ results. Real numbers come from the final P2 dev set and go in `experiments/EXPE
 One `analyze()` in `geoloc/normalize.py`, used for both gazetteer and queries:
 
 1. NFC, `fold_homoglyphs`, lowercase, strip diacritics, collapse digraphs, Cyrillic→Latin. Move the logic of
-   `baseline_text.to_ascii_latin` into `normalize.py`. `baseline_text` stays frozen as the reference.
+   `baseline_text.to_ascii_latin` into `normalize.py`. `baseline_text` now simply imports `normalize.ascii_fold` (the simplification pass; the baseline output is unchanged).
 2. Glue a number to its letter suffix: `15 а` / `15а` → `15a`.
 3. Split on non-alphanumerics.
 

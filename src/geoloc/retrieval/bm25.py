@@ -8,7 +8,6 @@ gazetteer row order.
 
 from __future__ import annotations
 
-import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
@@ -132,8 +131,3 @@ class Bm25Baseline:
         """Top-1 gazetteer record for ``text``, or ``None`` when no query token matches any record."""
         hits = self.search(text, 1)
         return self.records[hits[0][0]] if hits else None
-
-
-def bm25_idf(n_docs: int, df: int) -> float:
-    """Lucene idf, exposed for tests: ln(1 + (N - df + 0.5) / (df + 0.5))."""
-    return math.log1p((n_docs - df + 0.5) / (df + 0.5))

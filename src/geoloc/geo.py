@@ -82,18 +82,19 @@ def parse_coord(lat: object, lon: object) -> tuple[float, float] | None:
 
 
 # ---------------------------------------------------------------------------------------------------
-# P5: house numbers, local metric projection, interpolation, the scoring function
+# The scoring function, house numbers and interpolation
 # ---------------------------------------------------------------------------------------------------
-M_PER_DEG_LAT = 111_194.9266  # metres per degree of latitude (EARTH_RADIUS_M * pi / 180)
+FULL_CREDIT_M = 50.0
+ZERO_CREDIT_M = 1000.0
 
 
 def score_from_distance(d_m: float) -> float:
     """Official per-query score ``s(d)``: 1 up to 50 m, linear down to 0 at 1000 m (Predlog.md section 5)."""
-    if d_m <= 50.0:
+    if d_m <= FULL_CREDIT_M:
         return 1.0
-    if d_m >= 1000.0:
+    if d_m >= ZERO_CREDIT_M:
         return 0.0
-    return 1.0 - (d_m - 50.0) / 950.0
+    return 1.0 - (d_m - FULL_CREDIT_M) / (ZERO_CREDIT_M - FULL_CREDIT_M)
 
 
 @dataclass(frozen=True, order=True)
@@ -110,11 +111,6 @@ class HouseNumber:
 
     def __str__(self) -> str:
         return f"{self.num}{self.suffix}" + (f"/{self.sub}" if self.sub else "")
-
-    @property
-    def base(self) -> HouseNumber:
-        """The number without suffix and sub-number."""
-        return HouseNumber(self.num)
 
 
 _HN_RE = re.compile(
@@ -144,19 +140,6 @@ def parse_housenumber(value: object) -> HouseNumber | None:
     if suf:
         suf = ascii_fold(suf)[:1]
     return HouseNumber(num, suf, m.group("sub") or "")
-
-
-def to_xy(lat: float, lon: float, lat0: float = 42.0) -> tuple[float, float]:
-    """Local equirectangular projection in metres (x east, y north); exact enough for a city (< 0.1 %)."""
-    return (
-        (lon - 21.43) * M_PER_DEG_LAT * math.cos(math.radians(lat0)),
-        (lat - lat0) * M_PER_DEG_LAT,
-    )
-
-
-def from_xy(x: float, y: float, lat0: float = 42.0) -> tuple[float, float]:
-    """Inverse of :func:`to_xy`: ``(lat, lon)``."""
-    return lat0 + y / M_PER_DEG_LAT, 21.43 + x / (M_PER_DEG_LAT * math.cos(math.radians(lat0)))
 
 
 @dataclass(frozen=True)

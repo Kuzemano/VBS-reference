@@ -116,10 +116,6 @@ class HybridResolver:
         self.n = n
         self.lat = np.array([r["lat"] for r in records], dtype=np.float64)
         self.lon = np.array([r["lon"] for r in records], dtype=np.float64)
-        lat0 = 42.0
-        self.xy = np.column_stack(
-            [(self.lon - 21.43) * 111194.9266 * np.cos(np.radians(lat0)), (self.lat - lat0) * 111194.9266]
-        )
         self.kind = [r.get("kind") for r in records]
         self.is_segment = np.array([k == "street" for k in self.kind], dtype=bool)
         self.is_place = np.array([k == "place" for k in self.kind], dtype=bool)

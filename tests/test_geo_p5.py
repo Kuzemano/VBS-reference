@@ -7,12 +7,9 @@ import pytest
 from geoloc.geo import (
     HouseNumber,
     Numbered,
-    from_xy,
-    haversine_m,
     parse_housenumber,
     resolve_number,
     score_from_distance,
-    to_xy,
 )
 
 
@@ -46,16 +43,6 @@ def test_cyrillic_and_latin_suffix_are_the_same() -> None:
 def test_score_function_worked_example() -> None:
     assert score_from_distance(80) == pytest.approx(0.968, abs=1e-3)
     assert score_from_distance(50) == 1.0 and score_from_distance(1400) == 0.0
-
-
-def test_projection_roundtrip_and_scale() -> None:
-    x, y = to_xy(42.001, 21.431)
-    lat, lon = from_xy(x, y)
-    assert (lat, lon) == pytest.approx((42.001, 21.431), abs=1e-9)
-    x2, y2 = to_xy(42.001, 21.432)
-    assert ((x2 - x) ** 2 + (y2 - y) ** 2) ** 0.5 == pytest.approx(
-        haversine_m(42.001, 21.431, 42.001, 21.432), rel=2e-3
-    )
 
 
 def _items(*specs):

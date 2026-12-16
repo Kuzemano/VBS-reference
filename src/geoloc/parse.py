@@ -4,14 +4,12 @@
 without looking at the gazetteer (an optional :class:`PlaceTable` adds settlement names):
 
 ``hn``            the house number (:class:`geoloc.geo.HouseNumber`), e.g. ``15``, ``15а``, ``15-а``,
-``15/2``,
-                  ``бр. 15``, ``бр15``, ``nr. 5``, ``No 5``, ``Илинденска15``; ``None`` when the query has
-                  none
+                  ``15/2``, ``бр. 15``, ``бр15``, ``nr. 5``, ``No 5``, ``Илинденска15``; ``None`` when the
+                  query has none
 ``numbers``       every numeric mention with its role (``explicit`` after a marker such as ``бр.``,
-``suffixed``
-                  ``15а``, ``glued`` to a word, ``bare``, ``name`` when it belongs to a street name such as
-                  ``11 Октомври`` / ``50-та``), so that the resolver can drop a number that is part of the
-                  chosen street's name
+                  ``suffixed`` ``15а``, ``glued`` to a word, ``bare``, ``name`` when it belongs to a street
+                  name such as ``11 Октомври`` / ``50-та``), so that the resolver can drop a number that is
+                  part of the chosen street's name
 ``bb``            the "no number" flag: ``бб``, ``б.б.``, ``б/б``, ``bb``, ``b.b.``, ``без број``
 ``landmark``      the phrase after до/кај/спроти/зад/покрај/крај/наспроти/близу (and the Latin and Albanian
                   forms pranë/afër/përballë/prapa), up to the next comma; ``prep`` is the preposition
@@ -81,9 +79,6 @@ UNIT_MARKERS: frozenset[str] = frozenset(
 )
 PHONE_MARKERS: frozenset[str] = frozenset(
     {"tel", "tell", "fax", "faks", "phone", "mob", "gsm", "mobil", "telefon"}
-)
-STREET_TYPE_WORDS: frozenset[str] = frozenset(
-    {"ul", "ulica", "rr", "rruga", "bul", "bulevar", "blvd", "bulevardi", "kej", "plostad", "sheshi", "sesi"}
 )
 
 # Municipalities: canonical gazetteer name -> spellings. Tokens are matched after ascii_fold.
@@ -168,7 +163,6 @@ _BB_STRICT = re.compile(
     r"(?<![^\W_])(?:бб|bb|б\.\s?б\.?|b\.\s?b\.?|б/б|b/b|без\s+број|bez\s+broj|pa\s+numer)(?![^\W_])",
     re.IGNORECASE,
 )
-_QUOTES_OPEN = '„«"“'
 _SEGMENT_END = re.compile(r"[,;|]")
 _POSTCODE = re.compile(r"^10[0-9]{2}$")
 
@@ -208,7 +202,6 @@ class ParsedQuery:
     bb: bool = False
     landmark: str | None = None
     prep: str | None = None
-    pre_landmark: str = ""
     municipality: str | None = None
     settlement: str | None = None
     postcode: str | None = None
@@ -475,7 +468,6 @@ def parse_query(text: str | None, places: PlaceTable = DEFAULT_PLACES) -> Parsed
         drop.append(marker if marker is not None else (pick.start, pick.end))
     if lm_span is not None:
         drop.append(lm_span)
-    pre = _cut(text, [lm_span]) if lm_span else text
 
     municipality = next((m.canonical for m in reversed(mentions) if m.kind == "municipality"), None)
     settlement = next((m.canonical for m in reversed(mentions) if m.kind == "settlement"), None)
@@ -499,7 +491,6 @@ def parse_query(text: str | None, places: PlaceTable = DEFAULT_PLACES) -> Parsed
         bb=bool(bb_spans),
         landmark=landmark,
         prep=prep,
-        pre_landmark=pre,
         municipality=municipality,
         settlement=settlement,
         postcode=postcode,

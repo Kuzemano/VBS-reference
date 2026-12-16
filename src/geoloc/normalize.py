@@ -3,10 +3,9 @@
 Layers:
 
 * :func:`fold_homoglyphs`: mixed-script homoglyph folding (P1).
-* :func:`to_latin_official` / :func:`to_latin_plain`: Cyrillic -> Latin transliteration (P2, used by the
-generator).
-* :func:`ascii_fold` and :func:`analyze`: the retrieval normalization (P4). ``analyze`` is applied
-identically to
+* :func:`to_latin_official` / :func:`to_latin_plain`: Cyrillic -> Latin transliteration (used by the
+  query generator).
+* :func:`ascii_fold` and :func:`analyze`: the retrieval normalization. ``analyze`` is applied identically to
   gazetteer fields and to queries; it is lossy on purpose (it drops structural tokens) but always symmetric.
   Everything in it is a fixed table or a regular expression, so it is allowed in the Pure-IR phase.
 """
@@ -180,7 +179,7 @@ def to_latin_plain(text: str | None) -> str | None:
 # ---------------------------------------------------------------------------------------------------
 # Macedonian Cyrillic (plus a few Russian/Serbian letters for robustness) -> diacritic-free Latin. It matches
 # the Latin digraph collapse in ``_DIGRAPHS`` below: ш = sh -> s, ч = ch -> c, ж = zh -> z, ќ = kj -> k,
-# ѓ = gj -> g, џ = dzh -> dz, ѕ = dz. (``retrieval/baseline_text.py`` keeps its own frozen copy.)
+# ѓ = gj -> g, џ = dzh -> dz, ѕ = dz.
 CYR_TO_ASCII: dict[str, str] = {
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "ѓ": "g", "е": "e", "ж": "z", "з": "z",
     "ѕ": "dz", "и": "i", "ј": "j", "к": "k", "л": "l", "љ": "lj", "м": "m", "н": "n", "њ": "nj",
@@ -229,7 +228,7 @@ def ascii_fold(text: str | None) -> str:
     return s.translate(_CYR_ASCII_TABLE)
 
 
-# Tokens that carry no location information; deleted from gazetteer fields and queries alike (post
+# Tokens that carry no location information; deleted from gazetteer fields and queries alike (after
 # ascii_fold).
 STRUCTURAL_DROP: frozenset[str] = frozenset(
     {
@@ -263,8 +262,7 @@ CANONICAL_TOKENS: dict[str, str] = {
 }
 
 # Municipality (gazetteer spelling) -> extra spellings that people use (Latin, Albanian). Added to the
-# ``place``
-# field of every record of that municipality (index time, no distance involved).
+# ``place`` field of every record of that municipality (index time, no distance involved).
 MUNICIPALITY_ALIASES: dict[str, tuple[str, ...]] = {
     "Центар": ("Qendër", "Qendra"),
     "Чаир": ("Çair", "Çairi"),

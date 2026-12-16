@@ -25,12 +25,9 @@ Tuned constants (``scripts/tune_pure.py`` on train samples only; see ``reports/p
     DEFAULT_ALPHA   = 0.3                                           weight of the n-gram score in the fusion
 
 The grid's flat region (mean within 0.002 of the best, 10 of 54 configurations) is centred there. Extending
-the grid
-(n-gram weight 0.4 and 0.5, alias weight 0.25) on the same train samples showed that alpha = 0.3 is the
-optimum
-(0.4 loses 0.002-0.003) and that alias 0.25 vs 0.5 is flat. The design's prototype values were alias 1,
-place 2,
-alpha 0.2.
+the grid (n-gram weight 0.4 and 0.5, alias weight 0.25) on the same train samples showed that alpha = 0.3 is
+the optimum (0.4 loses 0.002-0.003) and that alias 0.25 vs 0.5 is flat. The design's prototype values were
+alias 1, place 2, alpha 0.2.
 """
 
 from __future__ import annotations
@@ -56,9 +53,8 @@ BATCH_SIZE = 256
 log = logging.getLogger(__name__)
 
 # Ablation ladder of reports/p4_retrieval_design.md. D is the production configuration. Weights and alpha
-# apply to
-# every step (alpha only from D on); A-C exist to show what each ingredient is worth, not as alternatives
-# to run.
+# apply to every step (alpha only from D on); A-C exist to show what each ingredient is worth, not as
+# alternatives to run.
 LADDER: dict[str, dict[str, Any]] = {
     "A": {"dedup_alias": False, "propagate_street_alias": False, "clear_address_name": False, "alpha": 0.0},
     "B": {"dedup_alias": True, "propagate_street_alias": False, "clear_address_name": True, "alpha": 0.0},

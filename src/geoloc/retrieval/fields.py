@@ -1,25 +1,21 @@
 """Field-aware retrieval documents built from gazetteer records (P4, Pure IR).
 
 One document per record, five token fields, all produced by :func:`geoloc.normalize.analyze` (the same
-function
-that normalizes queries):
+function that normalizes queries):
 
-``name``    ``names.name``; empty for street records and for addresses whose name merely repeats ``street +
-hn``
+``name``    ``names.name``; empty for street records and for addresses whose name merely repeats
+            ``street + hn``
 ``street``  ``street`` (``names.name`` for street records)
 ``alias``   every other ``names.*`` value plus the aliases (``old_name``, ``name:sq``, ``alt_name``,
-``name:en``)
-            of the street records that share the record's (normalized street, municipality); an alias equal to
-            the name, the street or an earlier alias is dropped
+            ``name:en``) of the street records that share the record's (normalized street, municipality);
+            an alias equal to the name, the street or an earlier alias is dropped
 ``hn``      the analyzed house number (it may be a string or an int in the gazetteer)
-``place``   settlement + municipality + the fixed municipality alias table + ``name:sq`` of the
-settlement's own
-            place record
+``place``   settlement + municipality + the fixed municipality alias table + ``name:sq`` of the settlement's
+            own place record
 
 Only schema fields are read (never ``tags`` / ``members``). A record of unknown ``kind`` is a POI, and any
-missing
-or non-string field is simply empty: building documents never raises on odd input. Index-time expansion uses
-schema fields and string equality only (no distances), so it is allowed in the Pure-IR phase.
+missing or non-string field is simply empty: building documents never raises on odd input. Index-time
+expansion uses schema fields and string equality only (no distances), so it is allowed in the Pure-IR phase.
 """
 
 from __future__ import annotations

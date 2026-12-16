@@ -8,7 +8,12 @@ import numpy as np
 import pytest
 
 from geoloc.retrieval.baseline_text import to_ascii_latin, tokenize
-from geoloc.retrieval.bm25 import Bm25Baseline, Bm25Index, bm25_idf, record_text
+from geoloc.retrieval.bm25 import Bm25Baseline, Bm25Index, record_text
+
+
+def bm25_idf(n_docs: int, df: int) -> float:
+    """Lucene idf: ln(1 + (N - df + 0.5) / (df + 0.5))."""
+    return math.log1p((n_docs - df + 0.5) / (df + 0.5))
 
 
 @pytest.mark.parametrize(

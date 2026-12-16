@@ -226,6 +226,9 @@ P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates 
      parsed street, not only the IR text, or check the IR exact number first.
   3. I3: stale lines in `reports/p5_hybrid_design.md` (rule count, radius 150 → 175, TTL cap 256 → 64 MB).
   4. Optional: landmarks that are street segments (e.g. Камен мост) are excluded from the landmark route.
+  **Resolved in 4d4cad3:** I1 (POI-name variants .8961 → .9540 vs pure .9401; one typo case still worse, a
+  1.000 IR tie with 160 street records), I2 (`ул. N` read as `Улица N` first), I3 (doc fixed). Item 4 was tried on
+  train with no gain and dropped. Dev output unchanged; stress .9881 → .9888.
 
 ## P6: LightGBM reranker, conditional (2.0 h)
 

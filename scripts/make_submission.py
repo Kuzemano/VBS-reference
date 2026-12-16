@@ -4,6 +4,7 @@
 
 Writes two zips:
   submission_public.zip        release/public/ (data for everyone), reference/, Predlog.md
+  submission_code_and_results.zip  all source code, tests, Docker files, reports and the experiment log
   submission_teacher_only.zip  the hidden test set: input/, key.jsonl, TEST_README.md (never the seed)
 
 Run `python -m scripts.make_release --force` and `python -m scripts.make_test_set --force` first.
@@ -20,13 +21,19 @@ PUBLIC = {
     "reference": ROOT / "reference",
     "Predlog.md": ROOT / "Predlog.md",
 }
+CODE_AND_RESULTS = {
+    name: ROOT / name
+    for name in ("src", "scripts", "tests", "reference", "reports", "experiments", "Dockerfile",
+                 ".dockerignore", "pyproject.toml", "requirements.txt", "requirements-dev.txt",
+                 "requirements.lock.txt", "README.md", "CODE_WALKTHROUGH.md", "Predlog.md")
+}  # fmt: skip
 TEACHER_ONLY = {
     "input": ROOT / "secret" / "test" / "input",
     "key.jsonl": ROOT / "secret" / "test" / "key.jsonl",
     "TEST_README.md": ROOT / "secret" / "test" / "TEST_README.md",
 }
 FORBIDDEN = ("test_seed",)  # the secret seed must never leave the machine
-SKIP = ("__pycache__", ".pyc", ".tmp")  # caches and leftovers are simply left out
+SKIP = ("__pycache__", ".pyc", ".tmp", ".egg-info")  # caches and leftovers are simply left out
 
 
 def files_of(name, path):
@@ -61,6 +68,7 @@ def main():
     out = Path(ap.parse_args().out)
     out.mkdir(parents=True, exist_ok=True)
     make_zip(out / "submission_public.zip", PUBLIC)
+    make_zip(out / "submission_code_and_results.zip", CODE_AND_RESULTS)
     make_zip(out / "submission_teacher_only.zip", TEACHER_ONLY)
 
 

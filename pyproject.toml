@@ -16,6 +16,8 @@ dependencies = [
     "scipy>=1.18",
     "scikit-learn>=1.10",
     "rapidfuzz>=3.14",
+    "rdflib>=7.6,<8",  # the gazetteer knowledge graph (SPARQL), hybrid mode
+    "pyparsing>=3.3",
 ]
 
 [project.optional-dependencies]

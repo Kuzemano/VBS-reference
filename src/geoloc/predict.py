@@ -6,7 +6,10 @@ Reads ``<input>/queries.jsonl`` and ``<input>/gazetteer/gazetteer.jsonl`` (index
 artifacts are ever used at runtime) and writes ``<output>/predictions.jsonl``.
 
 Modes: ``pure`` (default, the Pure-IR submission: BM25F + n-gram TF-IDF, see ``geoloc.retrieval.pure``),
-``baseline`` (the frozen Predlog 4.1 BM25 reference) and ``hybrid`` (P5, not implemented yet; fails loudly).
+``baseline`` (the frozen Predlog 4.1 BM25 reference) and ``hybrid`` (P5: IR candidates + a knowledge graph
+of the
+gazetteer queried with SPARQL, see ``geoloc.hybrid`` and ``geoloc.kg``). Degradation: a hybrid failure falls
+back to the pure ranking (per query or for the whole run), then to the baseline ranker, then to the centre.
 
 Output contract (enforced in :func:`build_predictions`, not merely hoped for):
 
@@ -45,7 +48,7 @@ from geoloc.retrieval.pure import BATCH_SIZE, LADDER, Candidate, PureRetriever
 log = logging.getLogger("geoloc.predict")
 
 MODES = ("baseline", "pure", "hybrid")
-IMPLEMENTED_MODES = ("baseline", "pure")
+IMPLEMENTED_MODES = ("baseline", "pure", "hybrid")
 DEFAULT_MODE = "pure"
 DEFAULT_VARIANT = (
     "D"  # step of the ablation ladder (geoloc.retrieval.pure.LADDER); D is the production setting
@@ -54,6 +57,7 @@ DEFAULT_INPUT = "/input"
 DEFAULT_OUTPUT = "/output"
 QUERIES_NAME = "queries.jsonl"
 GAZETTEER_REL = Path("gazetteer") / "gazetteer.jsonl"
+TTL_REL = Path("gazetteer") / "gazetteer.ttl"
 PREDICTIONS_NAME = "predictions.jsonl"
 # Used only if the gazetteer has no usable address/poi records. Central Skopje.
 FALLBACK_CONSTANT: tuple[float, float] = (42.0, 21.43)
@@ -231,6 +235,9 @@ class RunStats:
     n_fallback_nomatch: int = 0
     n_fallback_error: int = 0
     n_contract_repairs: int = 0
+    n_hybrid_fallback: int = 0  # queries whose hybrid resolution failed and used the pure ranking
+    hybrid_error: str = ""  # non-empty if the hybrid layer could not be built or run (pure ranking used)
+    kg_info: str = ""
     n_gazetteer: int = 0
     index_seconds: float = 0.0
     predict_seconds: float = 0.0
@@ -396,12 +403,19 @@ def _pure_search(
 
 
 def _pure_candidate_rows(
-    retriever: PureRetriever, queries: list[QueryRow], found: dict[str, list[Candidate] | Exception]
+    retriever: PureRetriever,
+    queries: list[QueryRow],
+    found: dict[str, list[Candidate] | Exception],
+    chosen: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    """Top-50 IR candidates per query; in hybrid mode the resolved point (the prediction) comes first."""
     rows: list[dict[str, Any]] = []
     for q in queries:
         res = found.get(q.text) if q.text is not None else None
         cands = []
+        pick = chosen.get(q.text) if chosen is not None and q.text is not None else None
+        if pick is not None and not isinstance(pick, Exception) and pick.route != "fallback":
+            cands.append({"osm_id": pick.osm_id, "lat": pick.lat, "lon": pick.lon, "score": 1.0})
         if isinstance(res, list):
             for c in res:
                 rec = retriever.records[c.index]
@@ -425,6 +439,37 @@ def _write_candidates(path: Path, rows: list[dict[str, Any]]) -> None:
         log.error("could not write candidates to %s: %s", path, exc)
 
 
+def _build_hybrid(
+    records: list[dict[str, Any]], retriever: PureRetriever, input_dir: Path, stats: RunStats
+) -> Any | None:
+    """The hybrid resolver (IR + knowledge graph), or ``None`` when it cannot be built (pure is used)."""
+    t = time.perf_counter()
+    try:
+        from geoloc.hybrid import HybridResolver
+        from geoloc.kg import GazetteerKG
+
+        kg = GazetteerKG.build(records, input_dir / TTL_REL)
+        resolver = HybridResolver(records, retriever, kg, centre=stats.centre)
+        stats.kg_info = f"{kg.source}: {kg.stats()}" + (f" ({kg.note})" if kg.note else "")
+        log.info("hybrid index built in %.1f s; KG %s", time.perf_counter() - t, stats.kg_info)
+        return resolver
+    except Exception as exc:  # noqa: BLE001 - hybrid is an improvement on pure, never a reason to lose the run
+        stats.hybrid_error = f"{type(exc).__name__}: {exc}"
+        log.exception("hybrid layer could not be built (%s); using the pure ranking", exc)
+        return None
+
+
+def _hybrid_resolve(resolver: Any, queries: list[QueryRow], stats: RunStats) -> dict[str, Any] | None:
+    """Hybrid resolution of every distinct query text; ``None`` if the whole pass failed (pure answers)."""
+    texts = list(dict.fromkeys(q.text for q in queries if q.text is not None and q.text.strip()))
+    try:
+        return dict(zip(texts, resolver.resolve_all(texts), strict=True))
+    except Exception as exc:  # noqa: BLE001
+        stats.hybrid_error = f"{type(exc).__name__}: {exc}"
+        log.exception("hybrid resolution failed (%s); using the pure ranking", exc)
+        return None
+
+
 def _predict_all(
     input_dir: Path,
     queries: list[QueryRow],
@@ -441,7 +486,7 @@ def _predict_all(
 
     t1 = time.perf_counter()
     retriever: PureRetriever | None = None
-    if mode == "pure":
+    if mode in ("pure", "hybrid"):
         try:
             retriever = PureRetriever.build(records, variant=variant)
         except Exception:  # noqa: BLE001 - degrade to the BM25 baseline before the all-centre fallback
@@ -455,11 +500,22 @@ def _predict_all(
             retriever.bm25.n_terms,
             stats.index_seconds,
         )
+        resolver = None
+        if mode == "hybrid":
+            resolver = _build_hybrid(records, retriever, input_dir, stats)
         t2 = time.perf_counter()
         uniq = dedupe_queries(queries, RunStats())
         found = _pure_search(retriever, uniq)
+        chosen: dict[str, Any] | None = None
+        if resolver is not None:
+            chosen = _hybrid_resolve(resolver, uniq, stats)
 
         def locate(text: str) -> dict[str, Any] | None:
+            if chosen is not None:
+                hres = chosen.get(text)
+                if hres is not None and not isinstance(hres, Exception):
+                    return hres.as_record()
+                stats.n_hybrid_fallback += 1  # a hybrid failure for this query: the pure ranking answers
             res = found.get(text)
             if res is None:  # cannot happen for a text taken from the deduplicated queries
                 res = retriever.search_batch([text], CANDIDATES_K)[0]
@@ -470,7 +526,7 @@ def _predict_all(
         rows = build_predictions(queries, locate, stats.centre, stats)
         stats.predict_seconds = time.perf_counter() - t2
         if candidates_out is not None:
-            _write_candidates(candidates_out, _pure_candidate_rows(retriever, uniq, found))
+            _write_candidates(candidates_out, _pure_candidate_rows(retriever, uniq, found, chosen))
         return rows
 
     model = Bm25Baseline(records)
@@ -496,8 +552,7 @@ def run(
 
     Whatever fails (gazetteer, index, prediction; ``Exception`` includes ``MemoryError`` and
     ``RecursionError``), every query id that could be read still gets a fallback row.
-    Raises ``NotImplementedError`` for modes that are not implemented yet (``hybrid``), before touching any
-    file.
+    Raises ``NotImplementedError`` for modes that are not implemented, before touching any file.
     """
     if mode not in IMPLEMENTED_MODES:
         raise NotImplementedError(f"mode {mode!r} is not implemented yet (available: {IMPLEMENTED_MODES})")
@@ -531,13 +586,14 @@ def run(
     stats.total_seconds = time.perf_counter() - t0
     per_q = 1000.0 * stats.predict_seconds / max(1, stats.n_output)
     log.info(
-        "done: %d predictions (%d duplicates dropped; fallback: %d empty, %d no-match, %d error; "
+        "done: %d predictions (%d duplicates dropped; fallback: %d empty, %d no-match, %d error, %d hybrid; "
         "%d contract repairs) in %.2f s total (index %.2f s, %.3f ms/query)",
         stats.n_output,
         stats.n_duplicates,
         stats.n_fallback_empty,
         stats.n_fallback_nomatch,
         stats.n_fallback_error,
+        stats.n_hybrid_fallback,
         stats.n_contract_repairs,
         stats.total_seconds,
         stats.index_seconds,
@@ -562,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
         "--variant",
         choices=sorted(LADDER),
         default=DEFAULT_VARIANT,
-        help="experiment switch for --mode pure: step A-D of the ablation ladder (default D = production)",
+        help="experiment switch for pure and hybrid: ablation ladder step A-D (default D = production)",
     )
     args = ap.parse_args(argv)
     if args.mode not in IMPLEMENTED_MODES:

@@ -277,16 +277,16 @@ def test_cli_defaults_from_env_vars(tmp_path: Path) -> None:
     assert "ms/query" in proc.stderr
 
 
-def test_hybrid_mode_exits_with_error(tmp_path: Path, capsys) -> None:
-    """Hybrid is P5: it must fail loudly instead of silently running another mode."""
+def test_hybrid_mode_is_implemented_and_pure_stays_the_default(tmp_path: Path) -> None:
+    """P5: hybrid (IR + knowledge graph) runs; an unknown mode is still rejected loudly."""
     inp = _make_input(tmp_path, [_q("a", "Рамстор")])
-    with pytest.raises(SystemExit) as ei:
-        predict.main(["--input", str(inp), "--output", str(tmp_path / "o"), "--mode", "hybrid"])
-    assert ei.value.code not in (0, None)
-    assert "not implemented yet" in capsys.readouterr().err
-    assert not (tmp_path / "o" / "predictions.jsonl").exists()
+    assert predict.main(["--input", str(inp), "--output", str(tmp_path / "o"), "--mode", "hybrid"]) == 0
+    assert (
+        json.loads((tmp_path / "o" / "predictions.jsonl").read_text(encoding="utf-8"))["osm_id"] == "node/3"
+    )
+    assert predict.DEFAULT_MODE == "pure"
     with pytest.raises(NotImplementedError, match="not implemented yet"):
-        predict.run(inp, tmp_path / "o2", "hybrid")
+        predict.run(inp, tmp_path / "o2", "bogus")
 
 
 def test_default_mode_is_pure() -> None:
@@ -294,7 +294,7 @@ def test_default_mode_is_pure() -> None:
     assert predict.run.__defaults__ is not None and predict.run.__defaults__[0] == "pure"
 
 
-@pytest.mark.parametrize("mode", ["pure", "baseline"])
+@pytest.mark.parametrize("mode", ["pure", "baseline", "hybrid"])
 def test_cli_mode_runs_and_writes_candidates(tmp_path: Path, mode: str) -> None:
     inp = _make_input(tmp_path, [_q("a", "Рамстор"), _q("b", "Илинденска 3")])
     out, cand = tmp_path / "o", tmp_path / "cand.jsonl"
@@ -610,7 +610,7 @@ def test_check_contract_repairs_instead_of_raising(caplog) -> None:
     assert predict.check_contract([{"id": "a", "lat": 500, "lon": 0}], (float("nan"), 0.0))[0]["lat"] == 42.0
 
 
-@pytest.mark.parametrize("mode", ["baseline", "pure"])
+@pytest.mark.parametrize("mode", ["baseline", "pure", "hybrid"])
 def test_candidates_out_top50_and_predictions_unchanged(tmp_path: Path, mode: str) -> None:
     lines = [_q("a", "Илинденска 3"), _q("b", ""), _q("c", "qqqq"), _q("a", "dup"), _q("d", "Рамстор Карпош")]
     inp = _make_input(tmp_path, lines)

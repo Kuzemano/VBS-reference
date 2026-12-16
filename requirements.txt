@@ -3,3 +3,5 @@ numpy==2.5.5
 scipy==1.18.1
 scikit-learn==1.10.0
 rapidfuzz==3.14.7
+rdflib==7.6.0
+pyparsing==3.3.4

@@ -8,7 +8,7 @@ Each phase ends with a **gate**: measurable acceptance criteria plus a `reviewer
 | P0 | Setup and scoring | 0.75 h | main | – | ☑ |
 | P1 | Gazetteer extraction and audit | 3.5 h | data-engineer (+ architect at start) | P0 | ☑ (user spot-check pending) |
 | P2 | Query generator and leakage-safe splits | 3.0 h | data-engineer | P1 | ☑ |
-| P3 | Baseline, evaluation harness and Docker skeleton | 2.5 h | ml-engineer | P2 | ☐ |
+| P3 | Baseline, evaluation harness and Docker skeleton | 2.5 h | ml-engineer | P2 | ☑ (M1) |
 | P4 | Normalization and IR retrieval (**Pure IR submission**) | 3.0 h | ml-engineer (+ architect at start) | P3 | ☐ |
 | P5 | Parser, house numbers, landmarks, fallbacks (**Hybrid**) | 3.0 h | ml-engineer | P4 | ☐ |
 | P6 | LightGBM reranker (*conditional*) | 2.0 h | ml-engineer (+ architect go/no-go) | P5 | ☐ |
@@ -139,6 +139,15 @@ P6 go/no-go is positive. Evaluation conventions (strict id matching, duplicates 
 - Output contract enforced by `predict.py` itself: the output ids equal the input ids exactly (same JSON type, same order,
   no duplicates), every line has finite in-range coordinates, and any id that can't be placed gets the city-centre fallback.
 - The container produces byte-identical predictions to a local run.
+
+**Status (2026-12-16): done, M1 reached.**
+- Reference baseline on dev v2: **b = 0.9354**. Per K: K1 .980, K2 .886, K3 .990, K4 .779, K5 .869, K6 .983, K7 .794.
+  Held-out .912, templated_institution .972. Recall@1/10/50 = .789/.915/.985.
+- The container (`--network none --cpus 4 --memory 16g`) gives byte-identical output to a local run (sha256 `cb66ba48…`).
+  0.15 ms/query. Image about 470 MB, base image pinned by digest, dependencies locked.
+- Reviewer GATE PASS. Its conditions are fixed: run-level fallback guard, contract repair, CR/BOM/UTF-16 input,
+  broken-id recovery, recall@k and an `--append-experiments` harness.
+- Per-K gate rule: K-types with n ≥ 230 must not drop more than 0.01; K4/K7 are judged by bootstrap CI.
 
 ## P4: Normalization and IR retrieval, Pure IR submission (3.0 h)
 

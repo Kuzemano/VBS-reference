@@ -5,6 +5,8 @@
 Writes two zips:
   submission_public.zip        release/public/ (data for everyone), reference/, Predlog.md
   submission_code_and_results.zip  all source code, tests, Docker files, reports and the experiment log
+  submission_data_teacher_only.zip  all data: the OSM .pbf (starting point), gazetteer, all query sets,
+                                    real addresses, metadata (teacher only: it holds the real test addresses)
   submission_teacher_only.zip  the hidden test set: input/, key.jsonl, TEST_README.md (never the seed)
 
 Run `python -m scripts.make_release --force` and `python -m scripts.make_test_set --force` first.
@@ -27,6 +29,9 @@ CODE_AND_RESULTS = {
                  ".dockerignore", "pyproject.toml", "requirements.txt", "requirements-dev.txt",
                  "requirements.lock.txt", "README.md", "CODE_WALKTHROUGH.md", "Predlog.md")
 }  # fmt: skip
+# All data, from the frozen OSM extract (the starting point) to every derived set. data/real/ is test-only,
+# so this zip is for the teacher only.
+ALL_DATA = {"data": ROOT / "data"}
 TEACHER_ONLY = {
     "input": ROOT / "secret" / "test" / "input",
     "key.jsonl": ROOT / "secret" / "test" / "key.jsonl",
@@ -69,6 +74,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     make_zip(out / "submission_public.zip", PUBLIC)
     make_zip(out / "submission_code_and_results.zip", CODE_AND_RESULTS)
+    make_zip(out / "submission_data_teacher_only.zip", ALL_DATA)
     make_zip(out / "submission_teacher_only.zip", TEACHER_ONLY)
 
 

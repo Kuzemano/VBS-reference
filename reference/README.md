@@ -1,43 +1,40 @@
-# Reference solution (simple)
+# Reference solution
 
-The reference solution of our challenge, as described in `Predlog.md` section 4.1. Two short files:
+The simple reference solution of our challenge (Predlog.md section 4.1), in plain Python.
 
-| File | What it does |
-|---|---|
-| `geocode.py` (~240 lines) | Reads the queries and the gazetteer, finds each query's best match with BM25, writes the predictions. |
-| `score.py` (~70 lines) | The official metric: distance in metres, 1 point up to 50 m, falling to 0 at 1 km, averaged. |
+| File | Lines | What it does |
+|---|---|---|
+| `geocode.py` | ~95 | reads the queries and the gazetteer, finds each query's best match with BM25, writes the answers |
+| `score.py` | ~45 | the official metric: 1 point up to 50 m, falling to 0 at 1 km, averaged over all queries |
+| `Dockerfile` | 6 | the competition image |
 
-## How `geocode.py` works
+## The three steps (`geocode.py`)
 
-1. **Normalize** (`to_latin`, `tokenize`): every spelling becomes the same lower-case Latin words.
-   `"ул. Партизански одреди бр. 15а, Скопје"` and `"Partizanski odredi 15a Skopje"` both become
-   `partizanski odredi 15a skopje`. Words `ул`, `бул`, `бр`, `улица` and punctuation are dropped.
-2. **Index** (`BM25`): every gazetteer record becomes one small "document" (its names, street, number,
-   settlement, municipality). BM25 gives each document a score for a query: matching words count, rare
-   words count more, long documents count a little less.
-3. **Answer**: the coordinates of the best document. If nothing matches, the centre of Skopje.
+1. **Normalize** (`normalize`): lower case, Cyrillic to Latin (ж → zh, ш → sh, ...), accents removed,
+   punctuation and the words ул., бул., бр., улица dropped.
+   `"ул. Партизански одреди бр. 15, Скопје"` → `partizanski odredi 15 skopje`.
+2. **Index** (`BM25`): every gazetteer record is a small document (its names, street, number, settlement,
+   municipality). BM25 scores documents by the query words they contain; rare words count more.
+3. **Answer**: the coordinates of the best document; if no word matches, the centre of Skopje.
 
-It is simple on purpose: it does not know old street names, landmarks ("до Рамстор") or how house
-numbers work, so other teams have room to do better.
+It is simple on purpose: it knows nothing about old street names, landmarks ("до Рамстор"), Albanian or
+house-number logic, so other teams have room to do better.
 
 ## Run
 
 ```
 python reference/geocode.py --input <dir with queries.jsonl and gazetteer/gazetteer.jsonl> --output <dir>
 python reference/score.py <dir>/predictions.jsonl <key.jsonl>
+docker build -f reference/Dockerfile -t r1-reference .
+docker run --rm --network none -v <in>:/input:ro -v <out>:/output r1-reference
 ```
-
-Docker (from the project root): see the comments at the top of `reference/Dockerfile`.
 
 ## Scores
 
-| Set | Score |
-|---|---|
-| dev (1,500 generated queries) | 0.9354 |
-| real addresses (50, from institutions' web pages) | 0.7595 |
+| Set | Queries | Score |
+|---|---|---|
+| dev (generated) | 1,500 | 0.9244 |
+| stress (heavier typos) | 1,500 | 0.9093 |
+| real addresses (institutions' web pages) | 50 | 0.7593 |
 
-`geocode.py` gives byte-identical answers to the project's earlier reference (`python -m geoloc.predict
---mode baseline`) on the dev, train, stress, handmade, missing-number and real sets
-(`tests/test_reference.py` checks the normalization and a sample).
-
-Data: © OpenStreetMap contributors, ODbL 1.0.
+About 15 s for 1,500 queries on a laptop. Data: © OpenStreetMap contributors, ODbL 1.0.

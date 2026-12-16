@@ -191,8 +191,8 @@ Legend: **READ** = important to understand · skim = know what it is · skip = t
 ## 6. The three modes
 
 **Start here:** the required reference solution also exists as one short, standalone file,
-`reference/geocode.py` (~240 lines, same answers as `baseline` below). Read it first: it is the whole
-idea of the project in miniature (normalize → BM25 → top-1).
+`reference/geocode.py` (~95 lines of plain Python). Read it first: it is the whole idea of the project in
+miniature (normalize → BM25 → top-1).
 
 | Mode | Command | Uses | Dev score |
 |---|---|---|---|

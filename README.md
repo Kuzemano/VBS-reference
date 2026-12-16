@@ -15,9 +15,10 @@ The declared technologies and grey areas are in [`reports/technology_declaration
 
 ## Reference solution (simple)
 
-The reference solution our challenge requires is in `reference/`: one ~240-line file (`geocode.py`, BM25
-top-1), the official metric (`score.py`) and its own Dockerfile. See `reference/README.md`. It gives
-byte-identical answers to `--mode baseline` below.
+The reference solution our challenge requires is in `reference/`: one ~95-line file (`geocode.py`, BM25
+top-1, exactly the three steps of Predlog.md 4.1), the official metric (`score.py`, ~45 lines) and a
+6-line Dockerfile. See `reference/README.md`. (`--mode baseline` below is an older, slightly stronger
+BM25 variant kept for the project's own comparisons.)
 
 ## Run the submission (Docker)
 

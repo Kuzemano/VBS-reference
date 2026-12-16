@@ -13,6 +13,12 @@ The challenge spec is in `Predlog.md`, the architecture in `IMPLEMENTATION_PLAN.
 Dev is our own synthetic set (1,500 queries, K1–K7), so treat these scores as optimistic; see `reports/results.md` §4.
 The declared technologies and grey areas are in [`reports/technology_declaration.md`](reports/technology_declaration.md).
 
+## Reference solution (simple)
+
+The reference solution our challenge requires is in `reference/`: one ~240-line file (`geocode.py`, BM25
+top-1), the official metric (`score.py`) and its own Dockerfile. See `reference/README.md`. It gives
+byte-identical answers to `--mode baseline` below.
+
 ## Run the submission (Docker)
 
 ```bash

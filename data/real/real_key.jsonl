@@ -1,0 +1,50 @@
+{"id": "real0001", "lat": 41.985058, "lon": 21.467775, "municipality": "Аеродром", "kind": "office", "source": "https://aerodrom.gov.mk/"}
+{"id": "real0002", "lat": 42.008016, "lon": 21.364872, "municipality": "Ѓорче Петров", "kind": "office", "source": "https://opstinagpetrov.gov.mk/"}
+{"id": "real0003", "lat": 42.004584, "lon": 21.394031, "municipality": "Карпош", "kind": "office", "source": "https://karpos.gov.mk/"}
+{"id": "real0004", "lat": 41.993577, "lon": 21.423971, "municipality": "Центар", "kind": "office", "source": "https://www.mon.gov.mk/"}
+{"id": "real0005", "lat": 42.000619, "lon": 21.428542, "municipality": "Центар", "kind": "office", "source": "https://vlada.mk/"}
+{"id": "real0006", "lat": 41.992845, "lon": 21.429231, "municipality": "Центар", "kind": "office", "source": "https://www.finance.gov.mk/"}
+{"id": "real0007", "lat": 42.000365, "lon": 21.421815, "municipality": "Центар", "kind": "office", "source": "https://www.kultura.gov.mk/"}
+{"id": "real0008", "lat": 42.000054, "lon": 21.443229, "municipality": "Центар", "kind": "school", "source": "https://www.ukim.edu.mk/"}
+{"id": "real0009", "lat": 41.993666, "lon": 21.442874, "municipality": "Центар", "kind": "bank", "source": "https://www.nbrm.mk/"}
+{"id": "real0010", "lat": 42.004086, "lon": 21.43415, "municipality": "Центар", "kind": "embassy", "source": "https://skopje.mfa.gov.rs/ambasada/kontakt"}
+{"id": "real0011", "lat": 42.003384, "lon": 21.43516, "municipality": "Чаир", "kind": "embassy", "source": "https://ambasadat.gov.al/north-macedonia"}
+{"id": "real0012", "lat": 42.008272, "lon": 21.431169, "municipality": "Центар", "kind": "embassy", "source": "https://ambasadat.net/Maqedonia-e-Veriut"}
+{"id": "real0013", "lat": 41.996266, "lon": 21.436259, "municipality": "Центар", "kind": "office", "source": "https://jorm.gov.mk/kontakt/"}
+{"id": "real0014", "lat": 42.004466, "lon": 21.438428, "municipality": "Чаир", "kind": "other", "source": "https://www.teatri.mk/mk/"}
+{"id": "real0015", "lat": 41.994765, "lon": 21.424525, "municipality": "Центар", "kind": "restaurant", "source": "http://pastel.mk/"}
+{"id": "real0016", "lat": 42.000778, "lon": 21.420115, "municipality": "Центар", "kind": "restaurant", "source": "https://kafanadebarmaalo.com/en"}
+{"id": "real0017", "lat": 41.997678, "lon": 21.405719, "municipality": "Карпош", "kind": "restaurant", "source": "https://dabov.coffee/contacts"}
+{"id": "real0018", "lat": 42.004596, "lon": 21.391866, "municipality": "Карпош", "kind": "shop", "source": "https://skopjecitymall.mk/kontakt"}
+{"id": "real0019", "lat": 41.981066, "lon": 21.472889, "municipality": "Аеродром", "kind": "shop", "source": "https://www.optikaprizma.com.mk/"}
+{"id": "real0020", "lat": 41.988399, "lon": 21.453032, "municipality": "Аеродром", "kind": "shop", "source": "https://www.megamobil.mk/"}
+{"id": "real0021", "lat": 41.987907, "lon": 21.432666, "municipality": "Кисела Вода", "kind": "shop", "source": "https://quickstep.mk"}
+{"id": "real0022", "lat": 41.939814, "lon": 21.516149, "municipality": "Кисела Вода", "kind": "shop", "source": "https://setra.mk/"}
+{"id": "real0023", "lat": 41.997632, "lon": 21.483245, "municipality": "Гази Баба", "kind": "shop", "source": "https://elektrometal.mk/"}
+{"id": "real0024", "lat": 42.015994, "lon": 21.452987, "municipality": "Гази Баба", "kind": "shop", "source": "https://euro-stil.mk/"}
+{"id": "real0025", "lat": 41.978712, "lon": 21.46814, "municipality": "Аеродром", "kind": "company", "source": "https://wizard.com.mk/"}
+{"id": "real0026", "lat": 42.031634, "lon": 21.402209, "municipality": "Бутел", "kind": "company", "source": "https://matrix.com.mk/"}
+{"id": "real0027", "lat": 41.989166, "lon": 21.478541, "municipality": "Аеродром", "kind": "company", "source": "https://elektrodistribucija.mk/About-us/Customer-Centers.aspx"}
+{"id": "real0028", "lat": 42.00214, "lon": 21.440153, "municipality": "Чаир", "kind": "hotel", "source": "https://www.hotelgold.mk/"}
+{"id": "real0029", "lat": 41.98991, "lon": 21.454987, "municipality": "Аеродром", "kind": "hotel", "source": "https://hotelporta26.mk/"}
+{"id": "real0030", "lat": 42.001721, "lon": 21.436284, "municipality": "Чаир", "kind": "hotel", "source": "https://bushiresort.com/"}
+{"id": "real0031", "lat": 42.001147, "lon": 21.4358, "municipality": "Чаир", "kind": "hotel", "source": "https://oldstonehotel.com.mk/"}
+{"id": "real0032", "lat": 41.950299, "lon": 21.299289, "municipality": "Сарај", "kind": "hotel", "source": "https://www.canyonmatka.mk/"}
+{"id": "real0033", "lat": 42.003338, "lon": 21.332375, "municipality": "Сарај", "kind": "restaurant", "source": "https://oreovlad.com.mk/"}
+{"id": "real0034", "lat": 42.003704, "lon": 21.32791, "municipality": "Сарај", "kind": "school", "source": "https://saraj.edu.mk/"}
+{"id": "real0035", "lat": 41.995212, "lon": 21.508127, "municipality": "Гази Баба", "kind": "school", "source": "https://www.oouverajocikj.edu.mk/"}
+{"id": "real0036", "lat": 42.003774, "lon": 21.503052, "municipality": "Гази Баба", "kind": "school", "source": "https://oudanekrapcev.edu.mk/"}
+{"id": "real0037", "lat": 41.99882, "lon": 21.499467, "municipality": "Гази Баба", "kind": "school", "source": "https://naumnaumovskiborce.edu.mk/kontakt/"}
+{"id": "real0038", "lat": 41.973528, "lon": 21.476263, "municipality": "Аеродром", "kind": "school", "source": "https://oudimitarmakedonski.edu.mk/mk/"}
+{"id": "real0039", "lat": 42.017858, "lon": 21.354611, "municipality": "Ѓорче Петров", "kind": "school", "source": "https://ooustrasopindzurskopje.mk/index.php/kontakt"}
+{"id": "real0040", "lat": 42.020853, "lon": 21.446362, "municipality": "Чаир", "kind": "school", "source": "https://www.idnina.edu.mk/kontakt/"}
+{"id": "real0041", "lat": 42.004412, "lon": 21.400261, "municipality": "Карпош", "kind": "school", "source": "https://www.nikolakarev.edu.mk/"}
+{"id": "real0042", "lat": 42.006458, "lon": 21.387909, "municipality": "Карпош", "kind": "school", "source": "https://ooupetarpoparsov.edu.mk/"}
+{"id": "real0043", "lat": 41.994354, "lon": 21.426209, "municipality": "Центар", "kind": "school", "source": "https://josipbroztito.edu.mk/"}
+{"id": "real0044", "lat": 41.992564, "lon": 21.414288, "municipality": "Центар", "kind": "school", "source": "https://www.ooukirogligorov.edu.mk/location.php"}
+{"id": "real0045", "lat": 42.004132, "lon": 21.403454, "municipality": "Карпош", "kind": "clinic", "source": "https://zmc.mk/"}
+{"id": "real0046", "lat": 42.01395, "lon": 21.404536, "municipality": "Карпош", "kind": "clinic", "source": "https://acibademsistina.mk/"}
+{"id": "real0047", "lat": 42.008231, "lon": 21.459566, "municipality": "Гази Баба", "kind": "clinic", "source": "https://remedika.com.mk/"}
+{"id": "real0048", "lat": 42.021069, "lon": 21.447895, "municipality": "Чаир", "kind": "clinic", "source": "https://imt.mk"}
+{"id": "real0049", "lat": 42.007196, "lon": 21.383408, "municipality": "Карпош", "kind": "ngo", "source": "https://mcms.mk/mk/contact.html"}
+{"id": "real0050", "lat": 42.007736, "lon": 21.386685, "municipality": "Карпош", "kind": "school", "source": "https://gon.mk/kontakt/"}

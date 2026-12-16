@@ -33,8 +33,8 @@ Routes (``Resolution.route``):
               is one POI name containing a preposition ("Кај Џино", "Жичница до Милениумски крст") is not a
               landmark query: the IR top-1 record's name covers the whole query and there is no ``бб`` or
               street-type word.
-``general``   everything else: the IR top-1, soft place boost from the KG hierarchy, SPARQL expected-loss
-              choice among near-ties.
+``general``   everything else: the IR top-1 (a place record needs a margin over non-place ones), SPARQL
+              expected-loss choice among near-ties.
 fallbacks     street point nearest to the centroid of the street's records (SPARQL AVG), then the centroid of
               the mentioned municipality, then the city centre. Any failure of a route falls back to the next
               one and finally to the plain IR top-1 (see ``geoloc.predict``).

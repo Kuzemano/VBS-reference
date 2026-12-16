@@ -1,9 +1,12 @@
 """Entrypoint: ``/input`` -> ``/output``.
 
-    python -m geoloc.predict --input <dir> --output <dir> [--mode baseline|pure|hybrid]
+    python -m geoloc.predict --input <dir> --output <dir> [--mode pure|baseline|hybrid]
 
 Reads ``<input>/queries.jsonl`` and ``<input>/gazetteer/gazetteer.jsonl`` (indexed at startup; no build
 artifacts are ever used at runtime) and writes ``<output>/predictions.jsonl``.
+
+Modes: ``pure`` (default, the Pure-IR submission: BM25F + n-gram TF-IDF, see ``geoloc.retrieval.pure``),
+``baseline`` (the frozen Predlog 4.1 BM25 reference) and ``hybrid`` (P5, not implemented yet; fails loudly).
 
 Output contract (enforced in :func:`build_predictions`, not merely hoped for):
 
@@ -37,10 +40,16 @@ from typing import Any
 from geoloc.geo import as_finite_float, is_valid_coord, parse_coord
 from geoloc.io import clean_line, iter_jsonl, write_jsonl
 from geoloc.retrieval.bm25 import Bm25Baseline
+from geoloc.retrieval.pure import BATCH_SIZE, LADDER, Candidate, PureRetriever
 
 log = logging.getLogger("geoloc.predict")
 
 MODES = ("baseline", "pure", "hybrid")
+IMPLEMENTED_MODES = ("baseline", "pure")
+DEFAULT_MODE = "pure"
+DEFAULT_VARIANT = (
+    "D"  # step of the ablation ladder (geoloc.retrieval.pure.LADDER); D is the production setting
+)
 DEFAULT_INPUT = "/input"
 DEFAULT_OUTPUT = "/output"
 QUERIES_NAME = "queries.jsonl"
@@ -359,8 +368,70 @@ def _candidate_rows(
     return rows
 
 
+def _pure_search(
+    retriever: PureRetriever, queries: list[QueryRow], k: int = CANDIDATES_K
+) -> dict[str, list[Candidate] | Exception]:
+    """Top-``k`` candidates for every distinct query text, computed in batches.
+
+    A batch that raises is redone text by text, so one pathological query only loses itself (its slot
+    holds the exception, which :func:`build_predictions` turns into the fallback location).
+    """
+    texts = list(dict.fromkeys(q.text for q in queries if q.text is not None and q.text.strip()))
+    out: dict[str, list[Candidate] | Exception] = {}
+    for start in range(0, len(texts), BATCH_SIZE):
+        chunk = texts[start : start + BATCH_SIZE]
+        try:
+            for t, cands in zip(chunk, retriever.search_batch(chunk, k), strict=True):
+                out[t] = cands
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "batch of %d queries failed (%s); retrying one by one", len(chunk), type(exc).__name__
+            )
+            for t in chunk:
+                try:
+                    out[t] = retriever.search_batch([t], k)[0]
+                except Exception as exc1:  # noqa: BLE001
+                    out[t] = exc1
+    return out
+
+
+def _pure_candidate_rows(
+    retriever: PureRetriever, queries: list[QueryRow], found: dict[str, list[Candidate] | Exception]
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for q in queries:
+        res = found.get(q.text) if q.text is not None else None
+        cands = []
+        if isinstance(res, list):
+            for c in res:
+                rec = retriever.records[c.index]
+                cands.append(
+                    {
+                        "osm_id": rec.get("osm_id"),
+                        "lat": rec["lat"],
+                        "lon": rec["lon"],
+                        "score": round(c.score, 6),
+                    }
+                )
+        rows.append({"id": q.id, "candidates": cands})
+    return rows
+
+
+def _write_candidates(path: Path, rows: list[dict[str, Any]]) -> None:
+    try:
+        n = write_jsonl(path, rows)
+        log.info("wrote top-%d candidates for %d queries to %s", CANDIDATES_K, n, path)
+    except Exception as exc:  # noqa: BLE001 - diagnostics only, never at the cost of predictions
+        log.error("could not write candidates to %s: %s", path, exc)
+
+
 def _predict_all(
-    input_dir: Path, queries: list[QueryRow], stats: RunStats, candidates_out: Path | None
+    input_dir: Path,
+    queries: list[QueryRow],
+    stats: RunStats,
+    candidates_out: Path | None,
+    mode: str,
+    variant: str = DEFAULT_VARIANT,
 ) -> list[dict[str, Any]]:
     """Gazetteer -> index -> predictions. May raise; :func:`run` guards it."""
     records = load_gazetteer(input_dir / GAZETTEER_REL)
@@ -369,6 +440,39 @@ def _predict_all(
     log.info("gazetteer: %d usable records; fallback centre %.6f, %.6f", len(records), *stats.centre)
 
     t1 = time.perf_counter()
+    retriever: PureRetriever | None = None
+    if mode == "pure":
+        try:
+            retriever = PureRetriever.build(records, variant=variant)
+        except Exception:  # noqa: BLE001 - degrade to the BM25 baseline before the all-centre fallback
+            log.exception("pure index could not be built; falling back to the BM25 baseline ranker")
+            retriever = None
+    if retriever is not None:
+        stats.index_seconds = time.perf_counter() - t1
+        log.info(
+            "indexed %d records (BM25F %d terms) in %.2f s",
+            len(records),
+            retriever.bm25.n_terms,
+            stats.index_seconds,
+        )
+        t2 = time.perf_counter()
+        uniq = dedupe_queries(queries, RunStats())
+        found = _pure_search(retriever, uniq)
+
+        def locate(text: str) -> dict[str, Any] | None:
+            res = found.get(text)
+            if res is None:  # cannot happen for a text taken from the deduplicated queries
+                res = retriever.search_batch([text], CANDIDATES_K)[0]
+            if isinstance(res, Exception):
+                raise res
+            return retriever.records[res[0].index] if res else None
+
+        rows = build_predictions(queries, locate, stats.centre, stats)
+        stats.predict_seconds = time.perf_counter() - t2
+        if candidates_out is not None:
+            _write_candidates(candidates_out, _pure_candidate_rows(retriever, uniq, found))
+        return rows
+
     model = Bm25Baseline(records)
     stats.index_seconds = time.perf_counter() - t1
     log.info("indexed %d records, %d terms in %.2f s", len(records), model.index.n_terms, stats.index_seconds)
@@ -377,25 +481,26 @@ def _predict_all(
     rows = build_predictions(queries, model.predict, stats.centre, stats)
     stats.predict_seconds = time.perf_counter() - t2
     if candidates_out is not None:
-        try:
-            n = write_jsonl(candidates_out, _candidate_rows(model, dedupe_queries(queries, RunStats())))
-            log.info("wrote top-%d candidates for %d queries to %s", CANDIDATES_K, n, candidates_out)
-        except Exception as exc:  # noqa: BLE001 - diagnostics only, never at the cost of predictions
-            log.error("could not write candidates to %s: %s", candidates_out, exc)
+        _write_candidates(candidates_out, _candidate_rows(model, dedupe_queries(queries, RunStats())))
     return rows
 
 
 def run(
-    input_dir: Path, output_dir: Path, mode: str = "baseline", candidates_out: Path | None = None
+    input_dir: Path,
+    output_dir: Path,
+    mode: str = DEFAULT_MODE,
+    candidates_out: Path | None = None,
+    variant: str = DEFAULT_VARIANT,
 ) -> RunStats:
     """Full pipeline. Always writes ``<output_dir>/predictions.jsonl`` (empty only if no id could be read).
 
     Whatever fails (gazetteer, index, prediction; ``Exception`` includes ``MemoryError`` and
     ``RecursionError``), every query id that could be read still gets a fallback row.
-    Raises ``NotImplementedError`` for modes other than ``baseline`` (before touching any file).
+    Raises ``NotImplementedError`` for modes that are not implemented yet (``hybrid``), before touching any
+    file.
     """
-    if mode != "baseline":
-        raise NotImplementedError(f"mode {mode!r} is not implemented yet (only 'baseline' is available)")
+    if mode not in IMPLEMENTED_MODES:
+        raise NotImplementedError(f"mode {mode!r} is not implemented yet (available: {IMPLEMENTED_MODES})")
     t0 = time.perf_counter()
     stats = RunStats()
 
@@ -412,7 +517,7 @@ def run(
 
     rows: list[dict[str, Any]] | None = None
     try:
-        rows = _predict_all(input_dir, queries, stats, candidates_out)
+        rows = _predict_all(input_dir, queries, stats, candidates_out, mode, variant)
     except Exception as exc:  # noqa: BLE001 - last resort, see docstring
         stats.fatal_error = f"{type(exc).__name__}: {exc}"
         log.exception("FATAL in gazetteer/index/prediction (%s): writing fallback rows for every query", exc)
@@ -447,19 +552,25 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--output", default=os.environ.get("GEOLOC_OUTPUT", DEFAULT_OUTPUT), help="output directory"
     )
-    ap.add_argument("--mode", choices=MODES, default="baseline")
+    ap.add_argument("--mode", choices=MODES, default=DEFAULT_MODE)
     ap.add_argument(
         "--candidates-out",
         default=None,
-        help=f"optional: write the top-{CANDIDATES_K} baseline candidates per query (jsonl) for recall@k",
+        help=f"optional: write the top-{CANDIDATES_K} candidates per query (jsonl) for recall@k",
+    )
+    ap.add_argument(
+        "--variant",
+        choices=sorted(LADDER),
+        default=DEFAULT_VARIANT,
+        help="experiment switch for --mode pure: step A-D of the ablation ladder (default D = production)",
     )
     args = ap.parse_args(argv)
-    if args.mode != "baseline":
-        ap.error(f"mode {args.mode!r} is not implemented yet (only 'baseline' is available)")
+    if args.mode not in IMPLEMENTED_MODES:
+        ap.error(f"mode {args.mode!r} is not implemented yet (available: {', '.join(IMPLEMENTED_MODES)})")
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     input_dir, output_dir = Path(args.input), Path(args.output)
     cand = Path(args.candidates_out) if args.candidates_out else None
-    run(input_dir, output_dir, args.mode, cand)
+    run(input_dir, output_dir, args.mode, cand, args.variant)
     # Exit status 1 (with an empty predictions file already written) only if there was no queries file.
     return 0 if (input_dir / QUERIES_NAME).is_file() else 1
 

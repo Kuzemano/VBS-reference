@@ -52,8 +52,10 @@ def _make_input(tmp_path: Path, query_lines: list[str] | None, gaz: list[dict] |
     return inp
 
 
-def _run(inp: Path, out: Path) -> tuple[predict.RunStats, list[dict], bytes]:
-    stats = predict.run(inp, out)
+def _run(
+    inp: Path, out: Path, mode: str = predict.DEFAULT_MODE
+) -> tuple[predict.RunStats, list[dict], bytes]:
+    stats = predict.run(inp, out, mode)
     raw = (out / "predictions.jsonl").read_bytes()
     rows = [json.loads(line) for line in raw.decode("utf-8").split("\n") if line]
     return stats, rows, raw
@@ -275,17 +277,40 @@ def test_cli_defaults_from_env_vars(tmp_path: Path) -> None:
     assert "ms/query" in proc.stderr
 
 
-@pytest.mark.parametrize("mode", ["pure", "hybrid"])
-def test_unimplemented_modes_exit_with_error(tmp_path: Path, mode: str, capsys) -> None:
-    """P4 flips this: until then pure/hybrid must fail loudly instead of silently running the baseline."""
+def test_hybrid_mode_exits_with_error(tmp_path: Path, capsys) -> None:
+    """Hybrid is P5: it must fail loudly instead of silently running another mode."""
     inp = _make_input(tmp_path, [_q("a", "Рамстор")])
     with pytest.raises(SystemExit) as ei:
-        predict.main(["--input", str(inp), "--output", str(tmp_path / "o"), "--mode", mode])
+        predict.main(["--input", str(inp), "--output", str(tmp_path / "o"), "--mode", "hybrid"])
     assert ei.value.code not in (0, None)
     assert "not implemented yet" in capsys.readouterr().err
     assert not (tmp_path / "o" / "predictions.jsonl").exists()
     with pytest.raises(NotImplementedError, match="not implemented yet"):
-        predict.run(inp, tmp_path / "o2", mode)
+        predict.run(inp, tmp_path / "o2", "hybrid")
+
+
+def test_default_mode_is_pure() -> None:
+    assert predict.DEFAULT_MODE == "pure"
+    assert predict.run.__defaults__ is not None and predict.run.__defaults__[0] == "pure"
+
+
+@pytest.mark.parametrize("mode", ["pure", "baseline"])
+def test_cli_mode_runs_and_writes_candidates(tmp_path: Path, mode: str) -> None:
+    inp = _make_input(tmp_path, [_q("a", "Рамстор"), _q("b", "Илинденска 3")])
+    out, cand = tmp_path / "o", tmp_path / "cand.jsonl"
+    assert (
+        predict.main(
+            ["--input", str(inp), "--output", str(out), "--mode", mode, "--candidates-out", str(cand)]
+        )
+        == 0
+    )
+    rows = [json.loads(x) for x in (out / "predictions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["id"] for r in rows] == ["a", "b"]
+    assert rows[0]["osm_id"] == "node/3" and rows[1]["osm_id"] == "node/2"
+    cands = [json.loads(x) for x in cand.read_text(encoding="utf-8").splitlines()]
+    assert [c["id"] for c in cands] == ["a", "b"]
+    assert cands[0]["candidates"][0]["osm_id"] == "node/3"
+    assert all({"osm_id", "lat", "lon"} <= set(x) for c in cands for x in c["candidates"])
 
 
 # ----------------------------------------------------------------------------------------------
@@ -499,17 +524,23 @@ def _assert_all_fallback(rows: list[dict], ids: list, centre: tuple[float, float
 @pytest.mark.parametrize(
     "exc", [MemoryError(), RecursionError("deep"), RuntimeError("boom"), ValueError("v")]
 )
+@pytest.mark.parametrize("mode", ["baseline", "pure"])
 def test_run_level_crash_in_index_still_writes_full_fallback(
-    tmp_path: Path, monkeypatch, exc: BaseException, caplog
+    tmp_path: Path, monkeypatch, exc: BaseException, mode: str, caplog
 ) -> None:
     class Boom:
         def __init__(self, *_a, **_k) -> None:
             raise exc
 
+        @classmethod
+        def build(cls, *_a, **_k):
+            raise exc
+
     monkeypatch.setattr(predict, "Bm25Baseline", Boom)
+    monkeypatch.setattr(predict, "PureRetriever", Boom)
     lines = [_q("a", "Илинденска 3"), _q(7, "Рамстор"), "garbage", '{"id": "r", "text": "br', _q("a", "x")]
     with caplog.at_level("ERROR", logger="geoloc.predict"):
-        stats, rows, _ = _run(_make_input(tmp_path, lines), tmp_path / "out")
+        stats, rows, _ = _run(_make_input(tmp_path, lines), tmp_path / "out", mode)
     _assert_all_fallback(rows, ["a", 7, "r"], GAZ_CENTRE)  # the gazetteer did load: real centre
     assert stats.fatal_error.startswith(type(exc).__name__)
     assert any("FATAL" in m for m in caplog.messages)
@@ -579,17 +610,19 @@ def test_check_contract_repairs_instead_of_raising(caplog) -> None:
     assert predict.check_contract([{"id": "a", "lat": 500, "lon": 0}], (float("nan"), 0.0))[0]["lat"] == 42.0
 
 
-def test_candidates_out_top50_and_predictions_unchanged(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["baseline", "pure"])
+def test_candidates_out_top50_and_predictions_unchanged(tmp_path: Path, mode: str) -> None:
     lines = [_q("a", "Илинденска 3"), _q("b", ""), _q("c", "qqqq"), _q("a", "dup"), _q("d", "Рамстор Карпош")]
     inp = _make_input(tmp_path, lines)
-    _, rows0, raw0 = _run(inp, tmp_path / "plain")
+    _, rows0, raw0 = _run(inp, tmp_path / "plain", mode)
     cand = tmp_path / "cand" / "c.jsonl"
-    predict.run(inp, tmp_path / "with", candidates_out=cand)
+    predict.run(inp, tmp_path / "with", mode, candidates_out=cand)
     assert (tmp_path / "with" / "predictions.jsonl").read_bytes() == raw0
     crow = [json.loads(x) for x in cand.read_text(encoding="utf-8").splitlines()]
     assert [c["id"] for c in crow] == ["a", "b", "c", "d"]  # one per distinct id, same order as predictions
     assert crow[1]["candidates"] == [] and crow[2]["candidates"] == []
-    assert crow[0]["candidates"][0] == {"osm_id": "node/2", "lat": 42.02, "lon": 21.44}
+    top = {k: v for k, v in crow[0]["candidates"][0].items() if k != "score"}
+    assert top == {"osm_id": "node/2", "lat": 42.02, "lon": 21.44}
     assert crow[3]["candidates"][0]["osm_id"] == "node/3"
     # rank 1 of the candidate list is exactly the prediction
     for r, c in zip(rows0, crow, strict=True):
@@ -602,6 +635,8 @@ def test_candidates_out_top50_and_predictions_unchanged(tmp_path: Path) -> None:
             str(inp),
             "--output",
             str(tmp_path / "o3"),
+            "--mode",
+            mode,
             "--candidates-out",
             str(tmp_path / "c3.jsonl"),
         ]
@@ -616,3 +651,48 @@ def test_candidates_cap_at_k(tmp_path: Path) -> None:
     predict.run(inp, tmp_path / "o", candidates_out=cand)
     row = json.loads(cand.read_text(encoding="utf-8"))
     assert len(row["candidates"]) == 50
+    predict.run(inp, tmp_path / "o", "baseline", candidates_out=cand)
+    assert len(json.loads(cand.read_text(encoding="utf-8"))["candidates"]) == 50
+
+
+def test_pure_build_failure_falls_back_to_baseline_ranker(tmp_path, monkeypatch) -> None:
+    import geoloc.predict as P
+
+    inp = tmp_path / "in"
+    (inp / "gazetteer").mkdir(parents=True)
+    gaz = [
+        {
+            "osm_id": "node/1",
+            "kind": "poi",
+            "names": {"name": "Рамстор"},
+            "street": None,
+            "housenumber": None,
+            "settlement": "Скопје",
+            "municipality": "Центар",
+            "lat": 42.0,
+            "lon": 21.4,
+        },
+        {
+            "osm_id": "node/2",
+            "kind": "poi",
+            "names": {"name": "Сити Мол"},
+            "street": None,
+            "housenumber": None,
+            "settlement": "Скопје",
+            "municipality": "Карпош",
+            "lat": 42.01,
+            "lon": 21.39,
+        },
+    ]
+    write_jsonl(inp / "gazetteer" / "gazetteer.jsonl", gaz)
+    write_jsonl(inp / "queries.jsonl", [{"id": "q1", "text": "Сити Мол"}])
+
+    def boom(*a, **k):
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(P.PureRetriever, "build", boom)
+    P.run(inp, tmp_path / "out", mode="pure")
+    from geoloc.io import read_jsonl
+
+    rows = read_jsonl(tmp_path / "out" / "predictions.jsonl")
+    assert rows == [{"id": "q1", "lat": 42.01, "lon": 21.39, "osm_id": "node/2"}]

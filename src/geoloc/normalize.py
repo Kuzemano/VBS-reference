@@ -1,11 +1,19 @@
 """Text normalization helpers. Dependency-free (stdlib only).
 
-P1 provides only mixed-script homoglyph folding. P4 extends this module with transliteration and
-abbreviation handling; it must apply the same functions to gazetteer and queries.
+Layers:
+
+* :func:`fold_homoglyphs`: mixed-script homoglyph folding (P1).
+* :func:`to_latin_official` / :func:`to_latin_plain`: Cyrillic -> Latin transliteration (P2, used by the
+generator).
+* :func:`ascii_fold` and :func:`analyze`: the retrieval normalization (P4). ``analyze`` is applied
+identically to
+  gazetteer fields and to queries; it is lossy on purpose (it drops structural tokens) but always symmetric.
+  Everything in it is a fixed table or a regular expression, so it is allowed in the Pure-IR phase.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 
@@ -165,3 +173,144 @@ def to_latin_plain(text: str | None) -> str | None:
     if not text:
         return text
     return _transliterate(text, _LATIN_PLAIN, strip_other=True)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Retrieval normalization (P4): ascii_fold + analyze
+# ---------------------------------------------------------------------------------------------------
+# Macedonian Cyrillic (plus a few Russian/Serbian letters for robustness) -> diacritic-free Latin. It matches
+# the Latin digraph collapse in ``_DIGRAPHS`` below: ш = sh -> s, ч = ch -> c, ж = zh -> z, ќ = kj -> k,
+# ѓ = gj -> g, џ = dzh -> dz, ѕ = dz. (``retrieval/baseline_text.py`` keeps its own frozen copy.)
+CYR_TO_ASCII: dict[str, str] = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "ѓ": "g", "е": "e", "ж": "z", "з": "z",
+    "ѕ": "dz", "и": "i", "ј": "j", "к": "k", "л": "l", "љ": "lj", "м": "m", "н": "n", "њ": "nj",
+    "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "ќ": "k", "у": "u", "ф": "f", "х": "h",
+    "ц": "c", "ч": "c", "џ": "dz", "ш": "s",
+    "ѝ": "i", "й": "j", "ё": "e", "э": "e", "ы": "i", "ю": "ju", "я": "ja", "щ": "sc", "ъ": "",
+    "ь": "", "ђ": "dj", "ћ": "c",
+}  # fmt: skip
+_CYR_ASCII_TABLE = str.maketrans(CYR_TO_ASCII)
+# "dzh" must come before "dz"/"zh"; "dz" itself stays "dz" (the target of both ѕ and џ).
+_DIGRAPHS = re.compile(r"dzh|zh|sh|ch|kj|gj")
+_DIGRAPH_MAP = {"dzh": "dz", "zh": "z", "sh": "s", "ch": "c", "kj": "k", "gj": "g"}
+# Latin letters that NFD would not reduce to a base letter.
+_LATIN_EXTRA = {"đ": "d", "ß": "ss", "ø": "o", "ł": "l", "æ": "ae", "œ": "oe", "ı": "i"}
+
+
+def _strip_non_cyrillic_marks(text: str) -> str:
+    out: list[str] = []
+    for ch in text:
+        if ch.isascii() or "Ѐ" <= ch <= "ӿ":
+            out.append(ch)
+            continue
+        ch = _LATIN_EXTRA.get(ch, ch)
+        out.append("".join(c for c in unicodedata.normalize("NFD", ch) if not unicodedata.combining(c)))
+    return "".join(out)
+
+
+def ascii_fold(text: str | None) -> str:
+    """Lowercase, diacritic-free Latin form of ``text``; punctuation and digits are untouched.
+
+    Order matters: NFC first (so "ѓ" is one code point), homoglyph folding before transliteration
+    ("Cкoпje" -> "Скопје" -> "skopje"), diacritic stripping on Latin letters only, Latin digraph collapse
+    while Cyrillic is still Cyrillic (so "с"+"х" never turns into a "sh" digraph), then the Cyrillic table.
+    The Cyrillic official (``zh``) and plain (``z``) romanizations, Albanian letters and the original all map
+    to the same string.
+
+    >>> ascii_fold("Шуто Оризари") == ascii_fold("Shuto Orizari")
+    True
+    """
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFC", text)
+    s = fold_homoglyphs(s) or ""
+    s = _strip_non_cyrillic_marks(s.lower())
+    s = _DIGRAPHS.sub(lambda m: _DIGRAPH_MAP[m.group(0)], s)
+    return s.translate(_CYR_ASCII_TABLE)
+
+
+# Tokens that carry no location information; deleted from gazetteer fields and queries alike (post
+# ascii_fold).
+STRUCTURAL_DROP: frozenset[str] = frozenset(
+    {
+        # street-type words: ул./улица, Rr./Rruga
+        "ul", "ulica", "rr", "rruga",
+        # "number": бр./број, Nr.
+        "br", "broj", "nr", "no",
+        # "municipality"
+        "opstina", "komuna",
+        # prepositions of K5 landmark phrases (до/кај/спроти/зад) and their Albanian counterparts
+        "do", "kaj", "sproti", "zad", "prane", "afer", "perballe", "prapa", "te",
+        # prefixes of the real-world style "Адреса: ...", "Седиште: ..."
+        "adresa", "sediste",
+        # "no number" marker; keeping it as a token costs K5 0.014 on the prototype
+        "bb",
+    }
+)  # fmt: skip
+# Tokens mapped to one canonical form (kept, unlike STRUCTURAL_DROP).
+CANONICAL_TOKENS: dict[str, str] = {
+    "bul": "bulevar",
+    "blvd": "bulevar",
+    "bulv": "bulevar",
+    "bulevard": "bulevar",
+    "bulevardi": "bulevar",
+    "shkup": "skopje",
+    "skup": "skopje",
+    "kej": "kej",
+    "kei": "kej",
+    "ploshtad": "plostad",
+    "sesi": "plostad",  # Albanian "sheshi" after the sh -> s collapse
+}
+
+# Municipality (gazetteer spelling) -> extra spellings that people use (Latin, Albanian). Added to the
+# ``place``
+# field of every record of that municipality (index time, no distance involved).
+MUNICIPALITY_ALIASES: dict[str, tuple[str, ...]] = {
+    "Центар": ("Qendër", "Qendra"),
+    "Чаир": ("Çair", "Çairi"),
+    "Карпош": ("Karposh", "Karposhi"),
+    "Кисела Вода": ("Kisella Vodë", "Kisela Vodë", "Kisella Voda"),
+    "Ѓорче Петров": ("Gjorçe Petrov", "Gjorçe Petrovi", "Gjorce Petrov"),
+    "Шуто Оризари": ("Shuto Orizarë", "Shutka", "Shutkë"),
+    "Гази Баба": ("Gazi Babë", "Gazi Baba"),
+    "Бутел": ("Butel", "Butelit"),
+    "Сарај": ("Saraj", "Sarajit"),
+    "Аеродром": ("Aerodrom", "Aerodromi"),
+}
+
+# "15 а" / "15а" -> "15a": a number glued to a lone trailing letter (applied after ascii_fold).
+_NUMBER_SUFFIX = re.compile(r"(?<![a-z0-9])(\d+)\s*([a-z])(?![a-z0-9])")
+_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+_NUMERIC_TOKEN = re.compile(r"\d+[a-z]?")
+_ULICA = "ulica"
+
+
+def _analyze_tuple(text: str) -> tuple[str, ...]:
+    s = _NUMBER_SUFFIX.sub(r"\1\2", ascii_fold(text))
+    raw = [t for t in _NON_ALNUM.split(s) if t]
+    out: list[str] = []
+    for i, t in enumerate(raw):
+        if t in STRUCTURAL_DROP:
+            # "улица 14" is a street *named* by its number; keep a joined token as well (village streets).
+            if t == _ULICA and i + 1 < len(raw) and _NUMERIC_TOKEN.fullmatch(raw[i + 1]):
+                out.append(f"{_ULICA}_{raw[i + 1]}")
+            continue
+        out.append(CANONICAL_TOKENS.get(t, t))
+    return tuple(out)
+
+
+_analyze_cached = functools.lru_cache(maxsize=1 << 16)(_analyze_tuple)
+
+
+def analyze(text: str | None) -> list[str]:
+    """Tokens of ``text`` for retrieval, identical for gazetteer fields and queries.
+
+    ascii_fold; ``15 а`` -> ``15a``; split on non-alphanumerics; structural tokens (:data:`STRUCTURAL_DROP`)
+    deleted; ``bul/blvd`` -> ``bulevar``, ``shkup`` -> ``skopje``; ``улица 14`` also emits ``ulica_14``.
+
+    >>> analyze("ул. Партизански одреди бр. 15 а, Скопје")
+    ['partizanski', 'odredi', '15a', 'skopje']
+    """
+    if not text or not isinstance(text, str):
+        return []
+    return list(_analyze_cached(text))
